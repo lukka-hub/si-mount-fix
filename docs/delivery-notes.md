@@ -20,7 +20,7 @@
 
 | 文件 | 说明 |
 |---|---|
-| `si-mount-fix-v2.2.2.zip` | 模块包，183,086 B / `72d08e48…`，Magisk / KernelSU 安装 |
+| `si-mount-fix-v2.2.2.zip` | 模块包，183,310 B / `f7111d1b…`，Magisk / KernelSU 安装 |
 | `gray-test.sh` | 设备侧灰测脚本，`e49588d7…` |
 | `gray-test-manifest.txt` | 版本与文件哈希清单 |
 | `SHA256SUMS` | 交付目录校验（`cd` 后 `sha256sum -c`） |
