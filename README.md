@@ -123,8 +123,12 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
 - 仓库：[lukka-hub/si-mount-fix](https://github.com/lukka-hub/si-mount-fix)，
   `update.json` 与 Release 资产都以这里为准。
 - 当前版本：v2.2.2 / versionCode 2220；版本只有一个来源：`module.prop` 的 `version=v2.2.2`
-  与 `versionCode=2220`。本版不更新兼容性 `main.dex`（仍是 100,172 B / `55703d62…`），
-  只修挂载自愈与沙箱状态分类。
+  与 `versionCode=2220`。本版不更新兼容性 `main.dex`（**相对 v2.2.1** 仍是 100,172 B /
+  `55703d62…`），只修挂载自愈与沙箱状态分类。
+  ⚠️ **v2.2.1 实际更新过 dex**（v2.2.0 的 99,840 B / `5e342a66…` → 100,172 B / `55703d62…`）；
+  v2.2.1 未单独发版，所以从 v2.2.0 直接升到 v2.2.2 会带上这笔 dex 更新。旧 dex 在面板显示
+  `patched-legacy`（「旧版注入 · 可升级」），点「升级到通用版」即可原地升级。完整对照见
+  [version-compat.md](docs/version-compat.md)。
 - `updateJson` 指向仓库 `main` 分支的 `update.json`（Magisk 要求绝对 URL，相对路径拉不到）。
 - `update.json` 按 Magisk 更新格式写：`version` / `versionCode` / `zipUrl` / `changelog`；
   `zipUrl` 指向对应 tag 的 GitHub Release 资产，发版时自动更新。`changelog` 指向
