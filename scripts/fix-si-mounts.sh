@@ -400,11 +400,33 @@ pid_check() {
   [ "$(ns_of "$_pc_pid")" = "$pid_ns" ] || return 1
   return 0
 }
-target_action_shell() {  # target -> b/0/r/s，与主扫描 target_action 一致
-  set -- $(stat_src_of "$1"); _ta_d=${1:-}; _ta_n=${2:-0}
+dev_of_path() {  # path -> major:minor（与 /proc/<pid>/mountinfo 第 3 列同格式）
+  if [ "$SI_TEST" = 1 ] && [ -n "${SI_TEST_SRC_DEV:-}" ]; then
+    printf '%s\n' "$SI_TEST_SRC_DEV"; return
+  fi
+  if [ "$SI_TEST" = 1 ] && [ -n "${SI_TEST_FDEV:-}" ]; then
+    printf '%s\n' "$SI_TEST_FDEV"; return
+  fi
+  # 注意：stat %d 是内核对外的 dev_t 编码，不能用 /256、%256 手工拆。FUSE 匿名
+  # 设备的 minor 可以 >=256（本机是 0:300），拆错会把 0:300 算成 4096:44，导致
+  # 沙箱重建的 bind 后校验永远失败（上一版回归，见 CHANGELOG）。按 16 位编码解：
+  #   major = (d >> 8) & 0xfff
+  #   minor = (d & 0xff) | ((d >> 12) & 0xfff00)
+  # 对 0:300（1048620）得到 0:300，对 f2fs 254:37（65061）得到 254:37。
+  _dop=$(stat -c '%d' "$1" 2>/dev/null)
+  case "$_dop" in
+    ''|*[!0-9]*) printf '?\n' ;;
+    *) printf '%s:%s\n' \
+         "$(( (_dop >> 8) & 0xfff ))" \
+         "$(( (_dop & 0xff) | ((_dop >> 12) & 0xfff00) ))" ;;
+  esac
+}
+target_action_shell() {  # target [expected-dev] -> b/0/r/s，与主扫描 target_action 一致
+  _ta_t=$1; _ta_exp=${2:-$FUSEDEV}
+  set -- $(stat_src_of "$_ta_t"); _ta_d=${1:-}; _ta_n=${2:-0}
   if [ "$_ta_n" -eq 0 ]; then printf 'b\n'
-  elif [ "$_ta_d" = "$FUSEDEV" ] && [ "$_ta_n" = 1 ]; then printf '0\n'
-  elif [ "$_ta_d" = "$FUSEDEV" ]; then printf 'r\n'
+  elif [ "$_ta_d" = "$_ta_exp" ] && [ "$_ta_n" = 1 ]; then printf '0\n'
+  elif [ "$_ta_d" = "$_ta_exp" ]; then printf 'r\n'
   else printf 's\n'
   fi
 }
@@ -595,7 +617,11 @@ fi
       if (f[5] == "/storage/emulated") { APP_S = f[3]; APP_SFT = _ft }
       else { APP_M = f[3]; APP_MFT = _ft }
     }
-    if (f[5] == "/storage/emulated/0") { TROOT = f[4]; TN++ }
+    if (f[5] == "/storage/emulated/0") {
+      TROOT = f[4]; TN++
+      # 记录每一层的 (dev, root)：RS 判定要用它区分“同源叠层”和“他源残留”。
+      T0D[TN] = f[3]; T0R[TN] = f[4]
+    }
     if (f[4] ~ /^\/(media\/)?[0-9]+\/Android\/data\/.+\/(cache\/)?sdcard$/ && f[5] ~ /^\/storage\/emulated\/[0-9]+$/) {
       SB = f[4]; SDEV = f[3]; MP = f[5]; SFT = ""
       # fstype 在 " - " 分隔符之后；只有 fuse 沙箱才可能是“旧 FUSE 僵死”。
@@ -605,11 +631,29 @@ fi
       TD[f[5]] = f[3]; TC[f[5]]++
     }
   }
-  function target_action(t) {
-    if (!(t in TC)) return "b"
-    if (TD[t] == SDEV && TC[t] == 1) return "0"
-    if (TD[t] == SDEV) return "r"
-    return "s"
+  function covered(t, expect,  p, rel) {
+    p = t
+    while (1) {
+      if (p == MP || p == "" || index(p, "/") == 0) return 0
+      sub(/\/[^\/]*$/, "", p)
+      if (p == MP || p == "") return 0
+      # ASET stores relative allowed dirs ("DCIM"); p is an absolute target.
+      rel = p
+      if (index(rel, MP "/") == 1) rel = substr(rel, length(MP) + 2)
+      if ((rel in ASET) && (p in TC) && TD[p] == expect && TC[p] == 1) return 1
+    }
+  }
+  function target_action(t, expect, cov) {
+    if (t in TC) {
+      if (TD[t] == expect && TC[t] == 1) return "0"
+      if (TD[t] == expect) return "r"
+      return "s"
+    }
+    # Parent coverage is only valid for allow dirs (kind a).  Android/data|obb
+    # have a global parent mount in the namespace; must not treat missing
+    # per-package scoped mounts as covered.
+    if (cov && covered(t, expect)) return "0"
+    return "b"
   }
   function churn_decide(k,  n,last,d) {
     if (!(k in CHS)) {
@@ -714,13 +758,16 @@ fi
     val = EN[pkg]; i = index(val, ":")
     en = substr(val, 1, i - 1); allow = substr(val, i + 1)
     if (en != "1") { print "S|" pkg "|disabled"; close(mi); next }
+    for (_ak in ASET) delete ASET[_ak]
+    _an = split(allow, _adirs, " ")
+    for (_ai = 1; _ai <= _an; _ai++) ASET[_adirs[_ai]] = 1
     if (verbose && allow != "") print "A|" pkg "|" allow
     if (r == 0) { close(mi); next }
 
     SB = ""; SDEV = ""; MP = ""; SFT = ""
     APP_S = ""; APP_M = ""; APP_SFT = ""; APP_MFT = ""
     TROOT = ""; TN = 0
-    split("", TD); split("", TC)
+    split("", TD); split("", TC); split("", T0D); split("", T0R)
     parse_mi(first)
     while ((getline ml < mi) > 0) parse_mi(ml)
     close(mi)
@@ -759,7 +806,10 @@ fi
       print "S|" pkg "|identity|" rid2
       next
     }
-    if (!(SDEV == HOSTM && (APP_S == "" || APP_S == HOSTM))) {
+    # Android 17/HyperOS 4 兼容： Android 17/HyperOS 4 scoped storage puts SI sandbox root on f2fs
+    # 254:52 under /storage/emulated/0/Android/data/<pkg>/sdcard, while user dirs
+    # stay on FUSE 0:211.  A f2fs sandbox is valid; only old-FUSE/other layers are layer errors.
+    if (!(SDEV == HOSTM && (APP_S == "" || APP_S == HOSTM)) && SFT != "f2fs") {
       # 旧 FUSE 会话已从宿主消失、沙箱本身又是 fuse：僵死挂载，跨 namespace 无法修。
       # 其它情况（宿主里仍有该设备，或根本不是 FUSE）保持原来的 layer 语义。
       if (SFT == "fuse" && !(SDEV in HOSTDEV)) print "ST|" pid "|" uid "|" age "|" pkg "|" SDEV
@@ -773,7 +823,17 @@ fi
     # 主扫描也校验 target 的栈顶与层数：只有“栈顶==SB 且只有一层”才算健康。
     # 残留旧根/别的沙箱叠在上面时保留现状（stale/rollback），不登记 K、不动子目录。
     if (TN != 1 || TROOT != SB) {
-      print "RS|" pid "|" uid "|" age "|" pkg "|" TN "|" TROOT "|" SB
+      # same=1：每一层的 dev/root 都等于本包沙箱（同源叠层，功能通常正常；
+      # 常见于 SI 与模块并发挂载、fork+exec 继承后再次隔离、回滚残留）。
+      # same=0：他源残留/旧根盖回，才是真正的异常栈。
+      same = 0
+      if (TN > 1) {
+        same = 1
+        for (_ti = 1; _ti <= TN; _ti++) {
+          if (T0R[_ti] != SB || T0D[_ti] != SDEV) { same = 0; break }
+        }
+      }
+      print "RS|" pid "|" uid "|" age "|" pkg "|" TN "|" TROOT "|" SB "|" same
       next
     }
 
@@ -787,7 +847,7 @@ fi
     m = split(allow, dirs, " ")
     for (j = 1; j <= m; j++) {
       n = dirs[j]; t = MP "/" n
-      act = target_action(t)
+      act = target_action(t, HOSTM, 1)
       k = pkg SUBSEP n
       if ((act == "b" || act == "r") && dry == 0) {
         ca = churn_decide(k)
@@ -796,14 +856,15 @@ fi
         else if (ca == "retry") act = "retry"
       }
       note_target(k, pkg, n, act)
-      print "T|" pid "|a|" n "|" act
+      print "T|" pid "|a|" n "|" act "|" HOSTM
     }
 
     for (j = 1; j <= 3; j++) {
       n = (j == 1 ? "data" : (j == 2 ? "media" : "obb"))
       tname = "Android/" n "/" pkg
       t = MP "/" tname
-      act = target_action(t)
+      _exp = (n == "media" ? HOSTM : SDEV)
+      act = target_action(t, _exp, 0)
       k = pkg SUBSEP tname
       if ((act == "b" || act == "r") && dry == 0) {
         ca = churn_decide(k)
@@ -812,7 +873,7 @@ fi
         else if (ca == "retry") act = "retry"
       }
       note_target(k, pkg, tname, act)
-      print "T|" pid "|t|" tname "|" act
+      print "T|" pid "|t|" tname "|" act "|" _exp
     }
   }
   END {
@@ -856,7 +917,7 @@ pid_start=""; pid_uid=""; pid_ns=""; kp_pid=""; kp_ns=""
 need=""; need_meta=""; proc_broken=0
 skipped="$EXTRA_SKIP"
 
-rep_add_pkg() {   # $1=pkg $2=target $3=fixed|failed $4=ns（可空）
+rep_add_pkg() {   # $1=pkg $2=target $3=fixed|failed $4=ns（可空）$5=reason（可空）
   # 记录 bind 的实际时刻（秒.毫秒）：熔断的 <1 秒判据依赖它。
   # 第 5 列 ctx=dev@boot@ns 只给失败退避用；第 6 列 mono 是退避用的单调秒数。
   # 旧版本的行没有 mono 列（只有墙钟），退避按“无退避”处理。
@@ -879,10 +940,13 @@ rep_add_pkg() {   # $1=pkg $2=target $3=fixed|failed $4=ns（可空）
   set_mono
   _ctx=""
   [ -n "${4:-}" ] && _ctx=" ctx=$FUSEDEV@$BOOT_ID@$4"
-  echo "$_sec.$_frac $1 $2 $3$_ctx mono=$MONO" >> "$REP" 2>/dev/null
+  # reason 追加在行尾（固定列之后），退避解析只认固定列，旧行/新行都能读。
+  _rsn=""
+  [ -n "${5:-}" ] && _rsn=" reason=$5"
+  echo "$_sec.$_frac $1 $2 $3$_ctx mono=$MONO$_rsn" >> "$REP" 2>/dev/null
 }
-rep_add() {   # $1=target $2=fixed|failed $3=ns（可空）
-  rep_add_pkg "$pkg" "$1" "$2" "${3:-}"
+rep_add() {   # $1=target $2=fixed|failed $3=ns（可空）$4=reason（可空）
+  rep_add_pkg "$pkg" "$1" "$2" "${3:-}" "${4:-}"
 }
 
 # 失败退避：同一 (包, target, FUSE dev, boot, namespace) 的 failed 行未过期时不再试。
@@ -924,8 +988,9 @@ churn_put() {   # pkg target state until
   printf '%s|%s|%s|%s\n' "$1" "$2" "$4" "$3" >> "$CH" 2>/dev/null
 }
 
-repair_one() {   # $1=target $2=action
-  rt=$1; ra=$2
+repair_one() {   # $1=target $2=action $3=expected dev
+  rt=$1; ra=$2; _exp=${3:-}
+  [ -n "$_exp" ] || _exp=$(dev_of_path "$SRC_ROOT/0/$rt")
   tgt=$mp/$rt
   src=$SRC_ROOT/0/$rt
   mi=$PROC/$pid/mountinfo
@@ -939,14 +1004,14 @@ repair_one() {   # $1=target $2=action
   if [ ! -d "$src" ]; then
     skipped="$skipped source"
     say "  跳过 $rt（源不存在）"
-    rep_add "$rt" failed "$pns"
+    rep_add "$rt" failed "$pns" source
     [ "$ra" = "retry" ] && { churn_put "$pkg" "$rt" block "$((NOW + 3600))"; churn=$((churn + 1)); skipped="$skipped churn"; echo "N|$pkg|$rt|block|$((NOW + 3600))"; }
     return 0
   fi
   if ! timeout 2 nsenter -t "$pid" -m -- test -d "$src" </dev/null 2>/dev/null; then
     skipped="$skipped source_ns"
     say "  跳过 $rt（应用 namespace 里看不到源）"
-    rep_add "$rt" failed "$pns"
+    rep_add "$rt" failed "$pns" source_ns
     [ "$ra" = "retry" ] && { churn_put "$pkg" "$rt" block "$((NOW + 3600))"; churn=$((churn + 1)); skipped="$skipped churn"; echo "N|$pkg|$rt|block|$((NOW + 3600))"; }
     return 0
   fi
@@ -959,7 +1024,7 @@ repair_one() {   # $1=target $2=action
     return 0
   fi
   # 扫描到动手之间 SI 可能已自愈：已是“同层一条”就别拆了重挂。
-  if [ "$c" = "$FUSEDEV" ] && [ "$k" = "1" ]; then
+  if [ "$c" = "$_exp" ] && [ "$k" = "1" ]; then
     [ "$ra" = "retry" ] && churn_del "$pkg" "$rt"
     return 0
   fi
@@ -971,7 +1036,7 @@ repair_one() {   # $1=target $2=action
   done
   if [ "$k" -gt 0 ]; then
     say "  跳过 $rt（umount 未生效）"
-    rep_add "$rt" failed "$pns"
+    rep_add "$rt" failed "$pns" umount
     [ "$ra" = "retry" ] && { churn_put "$pkg" "$rt" block "$((NOW + 3600))"; churn=$((churn + 1)); skipped="$skipped churn"; echo "N|$pkg|$rt|block|$((NOW + 3600))"; }
     return 0
   fi
@@ -981,7 +1046,7 @@ repair_one() {   # $1=target $2=action
   err=$(bind_mount "$pid" "$src" "$tgt" 2>&1)
   set -- $(stat_of "$tgt")
   c=${1:-}; k=${2:-0}
-  if [ "$c" = "$FUSEDEV" ] && [ "$k" = "1" ]; then
+  if [ "$c" = "$_exp" ] && [ "$k" = "1" ]; then
     [ -n "$err" ] && say "  警告 $rt: 命令有输出但挂载校验通过（$err）"
     # 同包多 PID 共用 (pkg,ns,target)：同 ns 的成功只计一次；
     # 不同 namespace（主进程/子进程）是两次分开的挂载，键必须带 ns。
@@ -999,7 +1064,7 @@ repair_one() {   # $1=target $2=action
       say "  校验失败 $rt (dev=$c n=$k)，回滚"
     fi
     umount_one "$pid" "$tgt" >/dev/null 2>&1
-    rep_add "$rt" failed "$pns"
+    rep_add "$rt" failed "$pns" bind
     [ "$ra" = "retry" ] && { churn_put "$pkg" "$rt" block "$((NOW + 3600))"; churn=$((churn + 1)); skipped="$skipped churn"; echo "N|$pkg|$rt|block|$((NOW + 3600))"; }
   fi
 }
@@ -1236,7 +1301,7 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
       ambiguous) say "  跳过沙箱 $rb_pkg（多个源变体且无 SB，拒绝猜测）" ;;
       *)       say "  跳过沙箱 $rb_pkg（源不可用）" ;;
     esac
-    rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns"
+    rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns" "$rb_reason"
     sand_report_gone "$rb_pkg" "$rb_reason"
     return 1
   fi
@@ -1253,7 +1318,7 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
   # 3) 目标必须存在，且当前不是沙箱；普通 FUSE 根可先卸掉再 bind。
   if ! timeout 2 nsenter -t "$rb_pid" -m -- test -d "$rb_tgt" </dev/null 2>/dev/null; then
     say "  跳过沙箱 $rb_pkg（目标不存在）"
-    rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns"
+    rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns" no-target
     sand_report_gone "$rb_pkg" no-target
     return 1
   fi
@@ -1282,7 +1347,7 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
       if [ "$rb_n" -ne 0 ]; then
         rb_root_src=""; rb_root_dev=""
         say "  跳过沙箱 $rb_pkg（umount 未生效 dev=${rb_dev:-?} n=$rb_n src=${rb_s:-?}），保留现状"
-        rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns"
+        rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns" umount
         sand_report_gone "$rb_pkg" umount
         return 1
       fi
@@ -1301,17 +1366,38 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
   err=$(bind_mount "$rb_pid" "$rb_src" "$rb_tgt" 2>&1)
   set -- $(stat_src_of "$rb_tgt"); rb_dev=${1:-}; rb_n=${2:-0}; rb_s=${3:-}
   if [ "$rb_n" -gt 1 ]; then
-    # 与主扫描一致：只有一层本包沙箱才算健康。叠层可能是 SI 并发挂载，
-    # 不盲目 umount，也不计 fixed；保留现状交给应用重启收敛。
+    # 与主扫描一致：只有一层本包沙箱才算健康。叠层可能是 SI 并发挂载。
+    # 本模块刚 bind 的层是栈顶，先尝试撤掉它；撤到只剩一层且仍是本包沙箱
+    # 就继续（与 SI 的并发挂载和解）。撤不干净时保留现状并按“回滚残留”上报
+    # （需重启应用），不再写成“沙箱僵死”。
     [ -n "$err" ] && say "  沙箱 bind 输出: $err"
-    say "  跳过沙箱 $rb_pkg（并发挂载 dev=${rb_dev:-?} n=$rb_n src=${rb_s:-?}，保留现状）"
-    skipped="$skipped rollback"
-    sand_report stale "$rb_pkg"
-    return 4
+    _rb_try=0
+    while [ "$_rb_try" -lt 3 ] && [ "$rb_n" -gt 1 ]; do
+      umount_one "$rb_pid" "$rb_tgt" >/dev/null 2>&1
+      _rb_try=$((_rb_try + 1))
+      set -- $(stat_src_of "$rb_tgt"); rb_dev=${1:-}; rb_n=${2:-0}; rb_s=${3:-}
+    done
+    if [ "$rb_n" = 1 ] && sandbox_src_match "$rb_s" "$rb_id"; then
+      say "  沙箱 $rb_pkg 与 SI 并发挂载，已撤掉本模块的额外层并保留 SI 的沙箱"
+    else
+      # 失败原因按最终层性质写：n==1 说明撤到只剩一层但不是本包沙箱（窗口期被
+      # 普通根/别的层盖回），不是“叠层”；只有 n>1 才是并发叠层残留。
+      if [ "$rb_n" -gt 1 ]; then
+        _rb_reason=overlay
+        say "  跳过沙箱 $rb_pkg（并发挂载 dev=${rb_dev:-?} n=$rb_n src=${rb_s:-?}，保留现状，需要重启应用）"
+      else
+        _rb_reason=stack
+        say "  跳过沙箱 $rb_pkg（撤层后栈顶不是本包沙箱 dev=${rb_dev:-?} n=$rb_n src=${rb_s:-?}，保留现状，需要重启应用）"
+      fi
+      skipped="$skipped rollback"
+      sand_report rollback "$rb_pkg" "pid=$rb_pid uid=$rb_uid ns=$rb_ns reason=$_rb_reason tn=$rb_n"
+      return 6
+    fi
   fi
   rb_ok=0
+  _rb_exp=$(dev_of_path "$rb_src")
   sandbox_src_match "$rb_s" "$rb_id" || rb_ok=1
-  [ "$rb_dev" = "$FUSEDEV" ] || rb_ok=1
+  [ "$rb_dev" = "$_rb_exp" ] || rb_ok=1
   [ "$rb_n" = "1" ] || rb_ok=1
   if [ "$rb_ok" -ne 0 ]; then
     [ -n "$err" ] && say "  沙箱 bind 输出: $err"
@@ -1323,10 +1409,10 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
       *) say "  跳过沙箱 $rb_pkg（校验失败且回滚未卸干净，保留现状）" ; rb_report=stale ;;
     esac
     if [ "$rb_report" = stale ]; then
-      sand_report stale "$rb_pkg"
-      return 4
+      sand_report rollback "$rb_pkg" "pid=$rb_pid uid=$rb_uid ns=$rb_ns reason=rollback"
+      return 6
     fi
-    rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns"
+    rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns" bindfail
     sand_report_gone "$rb_pkg" bindfail
     return 1
   fi
@@ -1341,10 +1427,10 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
       *) say "  跳过沙箱 $rb_pkg（应用内不可读且回滚未卸干净，保留现状）" ; rb_report=stale ;;
     esac
     if [ "$rb_report" = stale ]; then
-      sand_report stale "$rb_pkg"
-      return 4
+      sand_report rollback "$rb_pkg" "pid=$rb_pid uid=$rb_uid ns=$rb_ns reason=unreadable"
+      return 6
     fi
-    rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns"
+    rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns" unreadable
     sand_report_gone "$rb_pkg" unreadable
     return 1
   fi
@@ -1370,7 +1456,7 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
         say "  跳过 $rb_d（锚点目录缺失：$sbpath/$rb_d）"
         continue
       fi
-      rb_act=$(target_action_shell "$mp/$rb_d")
+      rb_act=$(target_action_shell "$mp/$rb_d" "$(dev_of_path "$SRC_ROOT/0/$rb_d")")
       case "$rb_act" in
         0) continue ;;
         s) skipped="$skipped layer"; say "  跳过 $rb_d（挂载在其他层，不动）"; continue ;;
@@ -1390,7 +1476,7 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
       say "  跳过 $rb_d（目标目录缺失：$DATA_ROOT/media/0/$rb_d）"
       continue
     fi
-    rb_act=$(target_action_shell "$mp/$rb_d")
+    rb_act=$(target_action_shell "$mp/$rb_d" "$(dev_of_path "$SRC_ROOT/0/$rb_d")")
     case "$rb_act" in
       0) continue ;;
       s) skipped="$skipped layer"; say "  跳过 $rb_d（挂载在其他层，不动）"; continue ;;
@@ -1417,10 +1503,10 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
         rm -f "$rb_repbak" "$rb_listbak" 2>/dev/null
       fi
       if [ "$rb_report" = stale ]; then
-        sand_report stale "$rb_pkg"
-        return 4
+        sand_report rollback "$rb_pkg" "pid=$rb_pid uid=$rb_uid ns=$rb_ns reason=shared"
+        return 6
       fi
-      rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns"
+      rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns" shared
       sand_report_gone "$rb_pkg" shared
       return 1
       ;;
@@ -1446,8 +1532,8 @@ flush_proc() {
     say "修复: $pkg (pid $pid, ${age}s):$names"
     if [ "$DRY" = 0 ]; then
       for tok in $need_meta; do
-        n=${tok%%=*}; act=${tok#*=}
-        repair_one "$n" "$act"
+        n=${tok%%=*}; _rest=${tok#*=}; act=${_rest%%=*}; _exp=${_rest#*=}
+        repair_one "$n" "$act" "$_exp"
       done
     fi
   elif [ "$proc_broken" = 1 ]; then
@@ -1456,7 +1542,7 @@ flush_proc() {
   need=""; need_meta=""; proc_broken=0
 }
 
-while IFS='|' read -r tag f1 f2 f3 f4 f5 f6 f7; do
+while IFS='|' read -r tag f1 f2 f3 f4 f5 f6 f7 f8; do
   case "$tag" in
     F)
       FUSEDEV=$f1
@@ -1512,6 +1598,8 @@ while IFS='|' read -r tag f1 f2 f3 f4 f5 f6 f7; do
           4) broken=$((broken + 1)); skipped="$skipped sandbox_stale" ;;
           # na：isolated/无 storage，不是隔离对象；不写退避、不计 broken，只报一次 na。
           5) skipped="$skipped na" ;;
+          # 6：回滚残留/并发叠层（模块不能原地修，需重启应用；不写成“僵死”）。
+          6) broken=$((broken + 1)); skipped="$skipped rollback" ;;
         esac
       fi
       ;;
@@ -1525,7 +1613,7 @@ while IFS='|' read -r tag f1 f2 f3 f4 f5 f6 f7; do
         disabled) skipped="$skipped disabled" ;;
         identity)
           skipped="$skipped identity"
-          sand_report stale "$f1"
+          sand_report stale "$f1" "reason=identity owner=${f3:-?}"
           say "  跳过 $f1（沙箱根属于 ${f3:-?}，身份不符）"
           ;;
         layer)
@@ -1535,20 +1623,35 @@ while IFS='|' read -r tag f1 f2 f3 f4 f5 f6 f7; do
       esac
       ;;
     RS)
-      # 目标栈不是“只有一层本包沙箱”：可能是回滚失败留下的叠层，或旧根又盖了回来。
-      # 这不是模块能原地修的，保留现状并提示重启应用；不登记 K。
+      # /storage/emulated/0 不是“只有一层本包沙箱”。三种情况要分开：
+      #   a) 同源叠层（每层 dev/root 都是本包沙箱）：功能通常正常，多为 SI 与模块
+      #      并发挂载、fork+exec 继承后再次隔离、回滚层未收干净；不写成“沙箱僵死”。
+      #   b) 他源残留（TN>1 但栈里不是本包沙箱）：异常栈，需要重启应用收敛。
+      #   c) 栈顶不符（TN==1 但 root 不是本包沙箱，理论上少见）：真异常。
+      # 这三种模块都不能跨 namespace 原地收拾，一律保留现状、不登记 K。
       flush_proc
-      sand_report stale "$f4"
+      _rsns=$(ns_of "$f1")
       case "$f5" in
         ''|*[!0-9]*) rsn=0 ;;
         *) rsn=$f5 ;;
       esac
-      if [ "$rsn" -gt 1 ]; then
+      if [ "$rsn" -gt 1 ] && [ "${f8:-0}" = 1 ]; then
+        skipped="$skipped sandbox_overlay"
+        sand_report overlay "$f4" "pid=$f1 uid=$f2 ns=$_rsns tn=$rsn"
+        say "  跳过 $f4（同源叠层 ${rsn} 层，功能正常；重启应用后清理）"
+      elif [ "$rsn" -gt 1 ]; then
         skipped="$skipped rollback"
+        sand_report rollback "$f4" "pid=$f1 uid=$f2 ns=$_rsns reason=overlay tn=$rsn"
         say "  跳过 $f4（target 叠了 $rsn 层挂载，栈顶 ${f6:-?}，残留未卸干净，需要重启应用）"
-      else
+      elif [ "$rsn" -ge 1 ]; then
         skipped="$skipped sandbox_stale"
+        sand_report stale "$f4" "pid=$f1 uid=$f2 ns=$_rsns reason=stack"
         say "  跳过 $f4（target 栈顶 ${f6:-?} 不是本包沙箱 ${f7:-?}，需要重启应用）"
+      else
+        # TN 不是正整数（缺 /storage/emulated/0 行/解析异常）：与“栈顶不符”分开记。
+        skipped="$skipped sandbox_stale"
+        sand_report stale "$f4" "pid=$f1 uid=$f2 ns=$_rsns reason=no-root"
+        say "  跳过 $f4（没有可识别的 /storage/emulated/0 挂载栈，需要重启应用）"
       fi
       ;;
     ST)
@@ -1557,7 +1660,7 @@ while IFS='|' read -r tag f1 f2 f3 f4 f5 f6 f7; do
       # 不计 broken：这不是模块能修的目标，只提示用户重启应用。
       flush_proc
       skipped="$skipped sandbox_stale"
-      sand_report stale "$f4"
+      sand_report stale "$f4" "pid=$f1 uid=$f2 ns=$(ns_of "$f1") reason=old-fuse dev=${f5:-?}"
       say "  跳过 $f4（沙箱僵死：旧 FUSE 设备 ${f5:-?} 已失效，需要重启应用）"
       ;;
     I)
@@ -1570,7 +1673,7 @@ while IFS='|' read -r tag f1 f2 f3 f4 f5 f6 f7; do
       fi
       ;;
     T)
-      kind=$f2; n=$f3; act=$f4
+      kind=$f2; n=$f3; act=$f4; _texp=${f5:-$FUSEDEV}
       case "$act" in
         0) ;;
         s)
@@ -1600,7 +1703,7 @@ while IFS='|' read -r tag f1 f2 f3 f4 f5 f6 f7; do
             say "  跳过 $n（频繁被拆，熔断）"
           else
             need="$need $n"
-            need_meta="$need_meta $n=$act"
+            need_meta="$need_meta $n=$act=$_texp"
           fi
           ;;
       esac

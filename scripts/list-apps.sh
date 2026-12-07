@@ -44,6 +44,8 @@ awk -F'|' '
 ps -A -o pid,args 2>/dev/null | awk 'NR>1{ n=split($2,a,":"); print a[1] " " $1 }' > "$R3"
 
 apps=""; total=0; running=0; missing=0
+# Host FUSE device: allowed dirs live here (0:211), while SI sandbox root is f2fs (254:52).
+HOSTDEV=$(awk '$5=="/mnt/user/0/emulated"{print $3; exit}' /proc/1/mountinfo 2>/dev/null)
 
 while IFS= read -r line; do
   [ -n "$line" ] || continue
@@ -89,20 +91,52 @@ while IFS= read -r line; do
     fusedev=${r1%%;*}; mounts=${r1#*;}
     [ "$mounts" = "$r1" ] && mounts=""
     all=",$mounts"
+    # Android 17/HyperOS 4 兼容： allowed dirs are FUSE 0:211, sandbox root/Android data is f2fs 254:52.
+    # Old code compared allow targets to the sandbox dev, so all chips were falsely red.
+    hostdev=${HOSTDEV:-$fusedev}
+    # 若宿主 FUSE 设备读不到，只能按旧行为直接比较；父覆盖 fail-closed，避免把
+    # Android/data 的 254:52 父挂载误当成普通 allow 目录已覆盖。
+    parent_ok=1
+    [ -n "$HOSTDEV" ] || parent_ok=0
     for n in $allow; do
-      t=$mp/$n; c=""; k=0
-      case "$all" in *",$t="*) e=${all#*",$t="}; c=${e%%/*}; k=${e#*/}; k=${k%%,*} ;; esac
-      if [ "$c" = "$fusedev" ] && [ "$k" = "1" ]; then s=1; else s=0; miss=$((miss+1)); fi
+      t=$mp/$n; c=""; k=0; s=0; found=0
+      case "$all" in *",$t="*) e=${all#*",$t="}; c=${e%%/*}; k=${e#*/}; k=${k%%,*}; found=1 ;; esac
+      if [ "$found" = 1 ]; then
+        [ "$c" = "$hostdev" ] && [ "$k" = "1" ] && s=1
+      elif [ "$parent_ok" = 1 ]; then
+        # 嵌套允许目录（如 DCIM/免冠照片）若父目录已单层挂在当前 FUSE，子目录可读。
+        _p=$t
+        while :; do
+          _p=${_p%/*}
+          [ "$_p" = "$mp" ] && break
+          case "$_p" in "$mp"/*) ;; *) break ;; esac
+          case "$all" in
+            *",$_p="*)
+              e=${all#*",$_p="}; c=${e%%/*}; k=${e#*/}; k=${k%%,*}
+              if [ "$c" = "$hostdev" ] && [ "$k" = "1" ]; then s=1; break; fi
+              ;;
+          esac
+        done
+      fi
+      if [ "$s" != 1 ]; then miss=$((miss+1)); fi
       d="${d}[\"$n\",$s],"
     done
     anysrc=0
-    for n in data media obb; do
+    # Android/data, Android/obb live on the f2fs scoped-storage layer (sandbox dev).
+    for n in data obb; do
       [ -d "/data/media/0/Android/$n/$real" ] || continue
       anysrc=1
       t=$mp/Android/$n/$real; c=""; k=0
       case "$all" in *",$t="*) e=${all#*",$t="}; c=${e%%/*}; k=${e#*/}; k=${k%%,*} ;; esac
       [ "$c" = "$fusedev" ] && [ "$k" = "1" ] || aok=0
     done
+    # Android/media is FUSE (0:211) on Android 17/HyperOS 4.
+    if [ -d "/data/media/0/Android/media/$real" ]; then
+      anysrc=1
+      t=$mp/Android/media/$real; c=""; k=0
+      case "$all" in *",$t="*) e=${all#*",$t="}; c=${e%%/*}; k=${e#*/}; k=${k%%,*} ;; esac
+      [ "$c" = "$hostdev" ] && [ "$k" = "1" ] || aok=0
+    fi
     [ "$anysrc" = 0 ] && aok=-2
   else
     aok=-1

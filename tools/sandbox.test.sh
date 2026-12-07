@@ -13,16 +13,20 @@
 #   6) dry-run → 报 skipped=sandbox_gone，但绝不调用 mount/nsenter
 #   7) 同包多 PID：每个 namespace 都 bind，sandbox/fixed 只计一次
 #   8) bind 后 device 校验失败 → umount 回滚并报 sandbox_gone
-#   9) 旧 FUSE 僵死：沙箱设备已不在宿主 → skipped=sandbox_stale，不 mount/umount
+#   9) 旧 FUSE 僵死：沙箱设备已不在宿主 → skipped=sandbox_stale，报告带
+#      pid/uid/ns/reason=old-fuse/dev，不 mount/umount
 #  10) 旧设备在宿主仍存在（只是层不同）→ 保持 skipped=layer
 #  25) init /storage 旧、/mnt 新：按 /mnt 基准判 stale（不能被 /storage 带偏）
 #  26) 旧格式 seen 行被忽略，已丢沙箱仍能凭源+属主重建
 #  27) 无 SB 且 pkg/shared 两个变体都在 → fail-closed，不 bind
-#  28) 沙箱 umount 失败：不把原 FUSE 根叠回去，打 rollback tag 并保留现状
+#  28) 沙箱 umount 失败：不把原 FUSE 根叠回去；报告 kind=rollback（不再报 stale）
+#      并保留现状、计 broken
 #  29) 普通 FUSE 根被临时卸下后，bind 校验失败会把它挂回去
 #  30~34) 普通根 root=/0、共享源缺失/bindfail/不可读回滚、双变体歧义
-#  35) R3 主扫描校验 target 栈顶/层数：叠层 → rollback、不登记 K
-#  36) R3 残留非本包沙箱：阻止 K、按 stale 上报
+#  35) R3 主扫描 target 叠层：同源叠层→sandbox_overlay（不报 stale）；
+#      他源叠层→rollback；都不登记 K、不动挂载
+#  35b) 同源叠层正例：每层 dev/root 都是本包沙箱 → 报告 overlay 行带 pid/uid/ns/tn
+#  36) R3 残留非本包沙箱：阻止 K、按 stale 上报，报告带 reason=identity/owner
 #  37) R4 无同 ns 证据 + 普通根：不卸不 bind，报 sandbox_skip
 #  38) E-P1 同 boot 异 ns：n=0 回落重建；普通根仍 sandbox_skip
 #  39) K 的空 namespace 不落盘
@@ -30,8 +34,9 @@
 #  41) R2 repair_one 退避：source/bindfail 不每轮重试
 #  42) 锁目录建不出来：error=datadir（不能静默 exit 0）
 #  43) 普通根 umount 未生效：报“umount 未生效”，不谎报已卸下、不 bind
-#  44) bind 后 n>1：与主扫描一致，不计 fixed、报 rollback/stale
-#  45) 沙箱卸了但原根恢复失败：报 stale、不打“已回滚”
+#  44) bind 后 n>1：先撤掉本模块刚挂的额外层，撤到 1 层本包沙箱即继续成功
+#      （不再报 rollback/stale，.repairs 不写 failed）
+#  45) 沙箱卸了但原根恢复失败：报告 kind=rollback（不再报 stale）、不打“已回滚”
 #  46) .sandbox_seen 里的空 ns 行被过滤，不再当证据
 #  47) 窗口里 SI 挂回普通根：第二道守卫仍拒绝（不拆不 bind）
 #  48) P1 混合 seen（本 boot 旧 ns + 旧 boot）n=0：允许回落重建；4 段旧行同理
@@ -49,7 +54,7 @@
 #  57) 锚点目录缺失：主扫描报 target_missing + broken，不 bind
 #  58) 锚点目录缺失：重建循环报 target_missing，沙箱仍然重建
 #  59) 普通根 root=/0：回滚按原 root 挂回并校验
-#  60) 普通根 root=/0：恢复后 root 不符 → rollback，不谎报已挂回
+#  60) 普通根 root=/0：恢复后 root 不符 → 报告 kind=rollback，不谎报已挂回
 #  61) 普通根 root=/0：umount 未生效 → 不 restore
 #  62) 扫描后进程变化（重建路径）：不 bind/umount，报 pid_changed
 #  63) 扫描后进程变化（T 路径）：不 bind/umount，报 pid_changed
@@ -58,6 +63,15 @@
 #  66) 普通 uid + 无 /storage：报 na 跳过（不写 180s 退避、不计 broken）
 #  67) 同一个 ns inode 被不同 starttime/uid 复用：不假命中；属主匹配时仍回落重建
 #  68) 普通 uid + seen 证据 + has-storage=0（普通根）：-n 与真跑都报需修复，不报 na
+#  70) 端到端 FUSE 0:300（huge dev 编码）rebuild：不走 SI_TEST_FDEV 短路，真实 stat -c %d
+#  71) RS TN=3 同源叠层（3 层都是本包 dev/root）→ sandbox_overlay + overlay 报告 tn=3
+#  72) RS TN=3 中间一层他源 → rollback + reason=overlay tn=3（不是 stale）
+#  73) RS 同源叠层 dry-run：RESULT 报 sandbox_overlay，但不写报告/.repairs/.fuse_dev
+#  74) RB n>1 撤不干净（umount 失败）→ rollback + reason=overlay tn=2，不写 stale/failed
+#  75) RB 撤到 n==1 但不是本包沙箱 → rollback + reason=stack tn=1（不出现 overlay tn=1）
+#  76) RS 防御分支 rsn==0：SB 行在 /storage/emulated/1、无 /storage/emulated/0
+#      栈 → stale + reason=no-root（不可达时在注释中写明结论）
+#      喂 1048620，验证 v2.2.2 解码后校验通过、重建成功；再把解码改回旧算法应 FAIL
 #
 # 用法：sh tools/sandbox.test.sh
 case "$0" in */*) D=${0%/*};; *) D=.;; esac
@@ -203,7 +217,8 @@ src=$2; tgt=$3
 mi=$SI_TEST_MI
 [ -n "$SI_TEST_MI_DIR" ] && [ -n "$SI_TEST_PID" ] && mi=$SI_TEST_MI_DIR/$SI_TEST_PID/mountinfo
 [ -n "$mi" ] || exit 1
-dev=${SI_TEST_FDEV:-0:50}
+dev=${SI_TEST_MOUNT_DEV:-}
+[ -n "$dev" ] || dev=${SI_TEST_FDEV:-0:50}
 [ "$SI_TEST_BIND_BAD" = 1 ] && dev=0:99
 # 只改沙箱 bind 的源；恢复普通根用的 /storage/emulated 不能被改。
 if [ "$SI_TEST_BIND_WRONG_SRC" = 1 ]; then
@@ -226,8 +241,13 @@ if [ "$SI_TEST_RESTORE_BAD_ROOT" = 1 ]; then
   esac
 fi
 printf '300 1 %s %s %s rw - fuse /dev/fuse rw\n' "$dev" "$root" "$tgt" >> "$mi"
-# 并发挂载：同 target 再叠一条，模拟 SI 同时 bind。
-[ "$SI_TEST_BIND_EXTRA" = 1 ] && printf '301 1 %s %s %s rw - fuse /dev/fuse rw\n' "$dev" "$root" "$tgt" >> "$mi"
+# 并发挂载：同 target 再叠一条，模拟 SI 在模块 rebuild 的沙箱 bind 上同时 bind。
+# 只对沙箱根 target（SI_TEST_BIND_EXTRA_TGT，默认 /storage/emulated/0）生效：
+# 若对每个 bind 都叠层，补 allow 目录时也会被 fixture 弄成 n=2 而失败，反而
+# 掩盖“rebuild 与 SI 并发叠层后撤掉多余层再成功”这条语义。
+if [ "$SI_TEST_BIND_EXTRA" = 1 ] && [ "$tgt" = "${SI_TEST_BIND_EXTRA_TGT:-/storage/emulated/0}" ]; then
+  printf '301 1 %s %s %s rw - fuse /dev/fuse rw\n' "$dev" "$root" "$tgt" >> "$mi"
+fi
 S
 # umount stub：按 target 只摘栈顶一行（真实 umount 不会一次删掉同 target 的所有层）。
 # SI_TEST_UMOUNT_FAIL=1 全失败；=2 只让沙箱层失败（模拟“原根卸掉了、沙箱 busy”）。
@@ -273,12 +293,30 @@ exec "$REAL_MKDIR" "\$@"
 S
 chmod 755 "$BIN/mkdir"
 chmod 755 "$BIN/ps" "$BIN/nsenter" "$BIN/mount" "$BIN/umount"
+# 端到端解码用例专用的假 stat 目录（BIN2，只在 FAKE_D 设置时进 PATH）：
+# 仅对 `stat -c %d <$SRC 前缀路径>` 回显固定 raw dev_t（1048620 = new_encode_dev(0:300)），
+# 其它参数/路径一律透传真实 stat。默认用例 PATH 不含 BIN2，fixture 行为完全不变。
+REAL_STAT=$(command -v stat 2>/dev/null)
+[ -n "$REAL_STAT" ] || REAL_STAT=/system/bin/stat
+BIN2=$T/bin2
+mkdir -p "$BIN2" || exit 1
+cat > "$BIN2/stat" <<S
+#!/bin/sh
+if [ -n "\${SI_TEST_FAKE_D:-}" ] && [ "\${1:-}" = "-c" ] && [ "\${2:-}" = "%d" ]; then
+  case "\${3:-}" in
+    "\${SI_TEST_FAKE_PREFIX:-/nonexistent}"*) printf '%s\\n' "\$SI_TEST_FAKE_D"; exit 0 ;;
+  esac
+fi
+exec "$REAL_STAT" "\$@"
+S
+chmod 755 "$BIN2/stat"
 
 # 无沙箱的宿主 FUSE 视图（沙箱挂载已被 vold 的 FUSE 重挂带走）。
-base_mi() {
-  cat > "$MI" <<'M'
-101 100 0:50 / /mnt/user/0/emulated rw - fuse /dev/fuse rw
-102 100 0:50 / /storage/emulated rw - fuse /dev/fuse rw
+base_mi() {   # $1=FUSE 设备号（默认 0:50；0:300 给 huge-dev 端到端用例）
+  _bd=${1:-0:50}
+  cat > "$MI" <<M
+101 100 $_bd / /mnt/user/0/emulated rw - fuse /dev/fuse rw
+102 100 $_bd / /storage/emulated rw - fuse /dev/fuse rw
 M
 }
 base_mi2() {
@@ -333,13 +371,21 @@ PS_PKG=""; PS_TWO=0; PS_EXTRA_LINE=""; BIND_WRONG_SRC=0; UMOUNT_FAIL=0; BIND_FAI
 MKDIR_FAIL_LOCK=""; MKDIR_COUNT=""; BIND_EXTRA=0; RESTORE_FAIL=0; PLANT_ROOT=0
 CONF_FILE=$T/conf.json; PS_SUB=0; PS_NODIRS=0
 TEST_MONO=""; RESTORE_BAD_ROOT=0; STAT_FLIP=""; STAT_FILE=""
+NO_FDEV_HOOK=0; FAKE_D=""; MOUNT_DEV=""
 run_fix() {   # $1=数据目录 $2=1 表示 dry-run
   _d=$1; _dry=$2
   rm -f "$T/mount.log" "$T/nsenter.log" "$T/umount.log"
-  set -- env PATH="$BIN:$PATH" \
+  # NO_FDEV_HOOK=1：不传 SI_TEST_FDEV/SI_TEST_SRC_DEV，让 dev_of_path 走真实
+  # `stat -c %d`；此时 FAKE_D 非空则把 BIN2（假 stat）加到 PATH 前面。
+  _fdev=0:50
+  [ "$NO_FDEV_HOOK" = 1 ] && _fdev=""
+  _path=$BIN
+  [ -n "$FAKE_D" ] && _path=$BIN2:$BIN
+  set -- env PATH="$_path:$PATH" \
     SI_TEST=1 SI_PROC="$P" SI_CONF="$CONF_FILE" SI_DATA="$_d" \
     SI_TEST_DATA="$DATA" SI_TEST_SRC="$SRC" SI_MIN_AGE=5 \
-    SI_TEST_FDEV=0:50 SI_TEST_MI="$MI" SI_TEST_MI_DIR="$MI_DIR_OVERRIDE" \
+    SI_TEST_FDEV="$_fdev" SI_TEST_MI="$MI" SI_TEST_MI_DIR="$MI_DIR_OVERRIDE" \
+    SI_TEST_FAKE_D="$FAKE_D" SI_TEST_FAKE_PREFIX="$SRC" SI_TEST_MOUNT_DEV="$MOUNT_DEV" \
     SI_TEST_UID="$UID_OVERRIDE" SI_TEST_PS_EXTRA="$PS_EXTRA" SI_TEST_PS_PKG="$PS_PKG" SI_TEST_PS_TWO="$PS_TWO" SI_TEST_PS_SUB="$PS_SUB" SI_TEST_PS_NODIRS="$PS_NODIRS" \
     SI_TEST_PS_EXTRA_LINE="$PS_EXTRA_LINE" \
     SI_TEST_BIND_BAD="$BIND_BAD" SI_TEST_BIND_WRONG_SRC="$BIND_WRONG_SRC" SI_TEST_BIND_FAIL_TGT="$BIND_FAIL_TGT" \
@@ -513,6 +559,14 @@ has "$out" '校验失败' && ok "日志说明校验失败并回滚" || bad "日�
 grep -q ' /storage/emulated/0 ' "$MI" 2>/dev/null \
   && bad "校验失败后沙箱行没有回滚：$(cat "$MI")" \
   || ok "校验失败后已 umount 回滚"
+grep -qE '^[0-9]+\.[0-9]+ com\.victim /@sandbox failed ctx=0:50@testboot@mnt:\[4026532001\] mono=[0-9]+ reason=bindfail$' \
+  "$D8/.repairs" 2>/dev/null \
+  && ok ".repairs failed 行尾部带 reason=bindfail（在 mono= 之后）" \
+  || bad ".repairs failed 行缺 reason/格式不对：$(cat "$D8/.repairs" 2>/dev/null)"
+grep -qE '^gone com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] reason=bindfail isolated=0$' \
+  "$D8/.sandbox_report" 2>/dev/null \
+  && ok "gone 报告行带 pid/uid/ns/reason=bindfail 身份字段" \
+  || bad "gone 报告行身份字段不对：$(cat "$D8/.sandbox_report" 2>/dev/null)"
 
 # ---------- 9) 旧 FUSE 僵死：ST 行只提示，不 mount/umount ----------
 stale_app_mi() {
@@ -531,8 +585,10 @@ has "$r" 'sandbox_gone' && bad "僵死被误报为可重建的 sandbox_gone：$r
 has "$r" 'fixed=0' && ok "僵死不产生修复计数" || bad "僵死仍计 fixed：$r"
 has "$r" 'broken=0' && ok "僵死不计 broken（模块不能原地修）" || bad "僵死被计入 broken：$r"
 has "$out" '需要重启应用' && ok "日志提示需要重启应用" || bad "日志没有提示重启：$out"
-grep -qxF 'stale com.victim' "$D9/.sandbox_report" 2>/dev/null \
-  && ok "报告文件记录 stale com.victim" || bad "报告文件缺少 stale：$(cat "$D9/.sandbox_report" 2>/dev/null)"
+grep -qE '^stale com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] reason=old-fuse dev=0:286$' \
+  "$D9/.sandbox_report" 2>/dev/null \
+  && ok "stale 报告带 pid/uid/ns/reason=old-fuse/dev 身份字段" \
+  || bad "stale 报告身份字段不对：$(cat "$D9/.sandbox_report" 2>/dev/null)"
 [ ! -s "$T/mount.log" ] && ok "僵死时没有调用 mount" || bad "僵死仍 mount：$(cat "$T/mount.log")"
 [ ! -s "$T/umount.log" ] && ok "僵死时没有调用 umount" || bad "僵死仍 umount：$(cat "$T/umount.log")"
 [ ! -s "$T/nsenter.log" ] && ok "僵死时没有调用 nsenter" || bad "僵死仍 nsenter：$(cat "$T/nsenter.log")"
@@ -745,7 +801,8 @@ BIND_BAD=1; UMOUNT_FAIL=2
 out=$(run_fix "$D28" 0); r=$(result "$out")
 BIND_BAD=0; UMOUNT_FAIL=0
 has "$r" 'rollback' && ok "umount 失败打 rollback tag" || bad "umount 失败没有 rollback tag：$r"
-has "$r" 'sandbox_stale' && ok "umount 失败按 sandbox_stale 上报" || bad "umount 失败没有报 stale：$r"
+has "$r" 'sandbox_stale' && bad "umount 失败仍报 sandbox_stale（日志会喊僵死）：$r" \
+  || ok "umount 失败不再报 sandbox_stale"
 has "$r" 'sandbox_gone' && bad "umount 失败仍混入 sandbox_gone：$r" || ok "umount 失败不混入 sandbox_gone"
 has "$r" 'retry=' && bad "umount 失败仍安排重试：$r" || ok "umount 失败不安排重试"
 has "$out" '保留现状' && ok "日志明确说明保留现状" || bad "日志没有保留现状：$out"
@@ -759,9 +816,17 @@ esac
 grep -q ' / /storage/emulated/0 ' "$MI" 2>/dev/null \
   && bad "umount 失败后仍恢复了原 FUSE 根（隔离被击穿）" \
   || ok "umount 失败后没有恢复原 FUSE 根"
-grep -qxF 'stale com.victim' "$D28/.sandbox_report" 2>/dev/null \
-  && ok "回滚未卸干净按 stale 上报（需重启应用）" \
-  || bad "回滚未卸干净没有按 stale 上报：$(cat "$D28/.sandbox_report" 2>/dev/null)"
+grep -qE '^rollback com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] reason=rollback$' \
+  "$D28/.sandbox_report" 2>/dev/null \
+  && ok "回滚未卸干净按 kind=rollback 上报（带 pid/uid/ns，需重启应用）" \
+  || bad "回滚未卸干净没有按 rollback 上报：$(cat "$D28/.sandbox_report" 2>/dev/null)"
+grep -qE '^stale ' "$D28/.sandbox_report" 2>/dev/null \
+  && bad "回滚未卸干净仍写成 stale（日志会喊“沙箱僵死”）：$(cat "$D28/.sandbox_report" 2>/dev/null)" \
+  || ok "回滚未卸干净不再写成 stale"
+has "$r" 'broken=1' && ok "回滚残留计 broken（return 6）" || bad "回滚残留没有计 broken：$r"
+grep -q ' failed' "$D28/.repairs" 2>/dev/null \
+  && bad "回滚残留写了 .repairs failed（会每 180s 无效重试）：$(cat "$D28/.repairs" 2>/dev/null)" \
+  || ok "回滚残留不写 .repairs failed（不每 180s 无效重试）"
 
 # ---------- 29) 普通 FUSE 根先卸后 bind 失败：挂回原根 ----------
 D29=$T/data29; seed_seen "$D29" || exit 1
@@ -823,7 +888,7 @@ has "$r" 'sandbox_gone' && ok "sdcard/cache 双变体无 SB → sandbox_gone" ||
 has "$out" '拒绝猜测' && ok "cache 歧义日志说明拒绝猜测" || bad "cache 歧义日志不对：$out"
 [ ! -s "$T/mount.log" ] && ok "cache 歧义不 bind" || bad "cache 歧义仍 bind"
 
-# ---------- 35) R3 主扫描栈顶/层数：target 叠了两层 → rollback，不登记 K ----------
+# ---------- 35) R3 他源叠层：栈顶被旧根/别层盖住 → rollback，不报 stale ----------
 D35=$T/data35; seed_seen "$D35" || exit 1
 cat > "$MI" <<'M'
 101 100 0:50 / /mnt/user/0/emulated rw - fuse /dev/fuse rw
@@ -832,17 +897,58 @@ cat > "$MI" <<'M'
 103 100 0:50 / /storage/emulated/0 rw - fuse /dev/fuse rw
 M
 out=$(run_fix "$D35" 0); r=$(result "$out")
-has "$r" 'rollback' && ok "target 叠层 → skipped=rollback" || bad "叠层没有报 rollback：$r"
-has "$r" 'sandbox_stale' && bad "叠层被误报为可重建 stale：$r" || ok "叠层不误报 sandbox_stale"
-has "$r" 'broken=0' && ok "叠层不计 broken（跨 ns 不能原地修）" || bad "叠层被计入 broken：$r"
-has "$out" '需要重启应用' && ok "叠层提示重启应用" || bad "叠层没有提示重启：$out"
+has "$r" 'rollback' && ok "他源叠层（栈顶旧根）→ skipped=rollback" || bad "他源叠层没有报 rollback：$r"
+has "$r" 'sandbox_stale' && bad "他源叠层被误报为 stale：$r" || ok "他源叠层不误报 sandbox_stale"
+has "$r" 'sandbox_overlay' && bad "他源叠层被误判成同源叠层 overlay：$r" || ok "他源叠层不误判 overlay"
+has "$r" 'broken=0' && ok "他源叠层不计 broken（跨 ns 不能原地修）" || bad "他源叠层被计入 broken：$r"
+has "$out" '需要重启应用' && ok "他源叠层提示重启应用" || bad "他源叠层没有提示重启：$out"
+has "$out" '残留未卸干净' && ok "他源叠层日志说明残留未卸干净" || bad "他源叠层日志原因不明：$out"
 [ "$(wc -l < "$D35/.sandbox_seen" 2>/dev/null)" = 1 ] \
-  && ok "叠层没有登记新的 K 证据" || bad "叠层登记了 K：$(cat "$D35/.sandbox_seen" 2>/dev/null)"
-[ ! -s "$T/mount.log" ] && [ ! -s "$T/umount.log" ] && ok "叠层不动挂载" || bad "叠层仍动挂载"
-grep -qxF 'stale com.victim' "$D35/.sandbox_report" 2>/dev/null \
-  && ok "叠层按 stale 上报" || bad "叠层没有 stale 上报"
+  && ok "他源叠层没有登记新的 K 证据" || bad "他源叠层登记了 K：$(cat "$D35/.sandbox_seen" 2>/dev/null)"
+[ ! -s "$T/mount.log" ] && [ ! -s "$T/umount.log" ] && ok "他源叠层不动挂载" || bad "他源叠层仍动挂载"
+grep -qE '^rollback com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] reason=overlay tn=2$' \
+  "$D35/.sandbox_report" 2>/dev/null \
+  && ok "他源叠层报告 kind=rollback 带 pid/uid/ns/reason=overlay/tn" \
+  || bad "他源叠层报告不对：$(cat "$D35/.sandbox_report" 2>/dev/null)"
+grep -qE '^stale ' "$D35/.sandbox_report" 2>/dev/null \
+  && bad "他源叠层仍写成 stale：$(cat "$D35/.sandbox_report" 2>/dev/null)" \
+  || ok "他源叠层不再写成 stale"
 
-# ---------- 36) R3 残留非本包沙箱：阻止 K、报 stale、不动挂载 ----------
+# ---------- 35b) R3 同源叠层：每层 dev/root 都是本包沙箱 → sandbox_overlay，不报 stale ----------
+D35B=$T/data35b; seed_seen "$D35B" || exit 1
+cat > "$MI" <<'M'
+101 100 0:50 / /mnt/user/0/emulated rw - fuse /dev/fuse rw
+102 100 0:50 / /storage/emulated rw - fuse /dev/fuse rw
+200 1 0:50 /0/Android/data/com.victim/sdcard /storage/emulated/0 rw - fuse /dev/fuse rw
+201 200 0:50 /0/Android/data/com.victim/sdcard /storage/emulated/0 rw - fuse /dev/fuse rw
+M
+out=$(run_fix "$D35B" 0); r=$(result "$out")
+has "$r" 'sandbox_overlay' && ok "同源叠层（两层同 root+同 dev）→ skipped=sandbox_overlay" \
+  || bad "同源叠层没有报 sandbox_overlay：$r"
+has "$r" 'sandbox_stale' && bad "同源叠层被误报为僵死 stale：$r" || ok "同源叠层不误报 sandbox_stale"
+has "$r" 'rollback' && bad "同源叠层被误判成 rollback：$r" || ok "同源叠层不误判 rollback"
+has "$r" 'sandbox_gone' && bad "同源叠层被当成沙箱丢失可重建：$r" || ok "同源叠层不报 sandbox_gone"
+has "$r" 'retry=' && bad "同源叠层仍安排重试：$r" || ok "同源叠层不安排重试"
+has "$r" 'fixed=0' && ok "同源叠层不计 fixed" || bad "同源叠层仍计 fixed：$r"
+has "$r" 'broken=0' && ok "同源叠层不计 broken（功能正常）" || bad "同源叠层被计入 broken：$r"
+has "$out" '同源叠层' && ok "日志文案为“同源叠层”而不是“沙箱僵死”" || bad "日志没有同源叠层文案：$out"
+case "$out" in
+  *'沙箱僵死'*) bad "同源叠层日志仍喊沙箱僵死：$out" ;;
+  *) ok "同源叠层日志不再喊沙箱僵死" ;;
+esac
+[ "$(wc -l < "$D35B/.sandbox_seen" 2>/dev/null)" = 1 ] \
+  && ok "同源叠层没有登记新的 K 证据" || bad "同源叠层登记了 K：$(cat "$D35B/.sandbox_seen" 2>/dev/null)"
+[ ! -s "$T/mount.log" ] && [ ! -s "$T/umount.log" ] && ok "同源叠层不动挂载" \
+  || bad "同源叠层仍动挂载：$(cat "$T/mount.log" "$T/umount.log" 2>/dev/null)"
+grep -qE '^overlay com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] tn=2$' \
+  "$D35B/.sandbox_report" 2>/dev/null \
+  && ok "overlay 报告行带 pid/uid/ns/tn 身份字段" \
+  || bad "overlay 报告行格式不对：$(cat "$D35B/.sandbox_report" 2>/dev/null)"
+grep -qE '^(stale|rollback) ' "$D35B/.sandbox_report" 2>/dev/null \
+  && bad "同源叠层仍写 stale/rollback 报告：$(cat "$D35B/.sandbox_report" 2>/dev/null)" \
+  || ok "同源叠层不写 stale/rollback 报告"
+
+# ---------- 36) R3 残留非本包沙箱：阻止 K、报 stale（带 reason=identity/owner）、不动挂载 ----------
 D36=$T/data36; seed_seen "$D36" || exit 1
 cat > "$MI" <<'M'
 101 100 0:50 / /mnt/user/0/emulated rw - fuse /dev/fuse rw
@@ -854,8 +960,10 @@ has "$r" 'identity' && ok "残留他包沙箱报 identity" || bad "残留他包�
 has "$r" 'sandbox_gone' && bad "残留他包沙箱被当成可重建：$r" || ok "残留他包沙箱不报 sandbox_gone"
 [ "$(wc -l < "$D36/.sandbox_seen" 2>/dev/null)" = 1 ] \
   && ok "残留他包沙箱阻止 K 登记" || bad "残留他包沙箱仍登记 K"
-grep -qxF 'stale com.victim' "$D36/.sandbox_report" 2>/dev/null \
-  && ok "残留他包沙箱按 stale 上报（需重启应用）" || bad "残留他包沙箱没有 stale 上报"
+grep -qE '^stale com\.victim reason=identity owner=com\.other$' "$D36/.sandbox_report" 2>/dev/null \
+  && ok "残留他包沙箱按 stale 上报，带 reason=identity/owner（无 pid/ns）" \
+  || bad "残留他包沙箱 stale 报告身份字段不对：$(cat "$D36/.sandbox_report" 2>/dev/null)"
+has "$out" '身份不符' && ok "残留他包沙箱日志说明身份不符" || bad "残留他包沙箱日志原因不明：$out"
 [ ! -s "$T/mount.log" ] && [ ! -s "$T/umount.log" ] && ok "残留他包沙箱不动挂载" || bad "残留他包沙箱仍动挂载"
 
 # ---------- 37) R4 无同 ns 证据 + 普通 FUSE 根：不卸不 bind，报 sandbox_skip ----------
@@ -940,6 +1048,10 @@ BIND_FAIL_TGT=/storage/emulated/0/DCIM; TEST_NOW=2000; TEST_MONO=6000
 out=$(run_fix "$D41" 0); r=$(result "$out")
 has "$out" '失败 DCIM' && ok "R2 repair 首轮 bind 失败" || bad "R2 repair 首轮没有失败：$out"
 [ -s "$T/mount.log" ] && ok "R2 repair 首轮实际 bind" || bad "R2 repair 首轮没 bind"
+grep -qE '^[0-9]+\.[0-9]+ com\.victim DCIM failed ctx=0:50@testboot@mnt:\[4026532001\] mono=[0-9]+ reason=bind$' \
+  "$D41/.repairs" 2>/dev/null \
+  && ok "repair_one 失败行带 reason=bind（区分 source/umount/bind）" \
+  || bad "repair_one 失败行缺 reason=bind：$(cat "$D41/.repairs" 2>/dev/null)"
 TEST_NOW=2100; TEST_MONO=6100
 out=$(run_fix "$D41" 0); r=$(result "$out")
 has "$r" 'retry=' && ok "R2 repair 退避期带 retry=" || bad "R2 repair 退避期没有 retry：$r"
@@ -977,25 +1089,42 @@ has "$r" 'sandbox_gone' && ok "umount 未生效按 gone 上报" || bad "umount �
 [ ! -s "$T/mount.log" ] && ok "umount 未生效时不 bind" || bad "umount 未生效仍 bind"
 grep -q ' / /storage/emulated/0 ' "$MI" 2>/dev/null && ok "普通根保持原样" || bad "普通根被动了"
 
-# ---------- 44) bind 后 n>1：与主扫描一致，不计 fixed ----------
+# ---------- 44) bind 后 n>1：先撤掉本模块刚挂的额外层，撤到 1 层本包沙箱即继续成功 ----------
+# 场景：模块 rebuild bind 沙箱后 target 变成 2 层（SI 并发 bind 同 target），
+# 本模块的层在栈顶。新语义：umount 掉自己的额外层，剩 1 层仍是本包沙箱 → 视为
+# 成功（sandbox=1/fixed>=1），不再报 rollback/stale，也不写 .repairs failed。
 D44=$T/data44; seed_seen "$D44" || exit 1
 base_mi; setup_src || exit 1
 BIND_EXTRA=1
 out=$(run_fix "$D44" 0); r=$(result "$out")
 BIND_EXTRA=0
-has "$r" 'rollback' && ok "并发挂载报 rollback" || bad "并发挂载没有报 rollback：$r"
-has "$r" 'sandbox_stale' && ok "并发挂载报 sandbox_stale" || bad "并发挂载没有报 stale：$r"
-has "$r" 'sandbox_gone' && bad "并发挂载仍混入 sandbox_gone：$r" || ok "并发挂载不混入 sandbox_gone"
-has "$r" 'retry=' && bad "并发挂载仍安排重试：$r" || ok "并发挂载不安排重试"
-has "$r" 'fixed=0' && ok "并发挂载不计 fixed" || bad "并发挂载仍计 fixed：$r"
-has "$r" 'sandbox=' && bad "并发挂载仍报 sandbox=：$r" || ok "并发挂载不报 sandbox="
-has "$out" '并发挂载' && ok "日志说明并发挂载" || bad "日志没有并发挂载原因：$out"
-grep -qxF 'stale com.victim' "$D44/.sandbox_report" 2>/dev/null \
-  && ok "并发挂载按 stale 上报" || bad "并发挂载没有 stale 上报"
+has "$r" 'sandbox=1' && ok "并发叠层和解后 RESULT 带 sandbox=1" || bad "和解后没有 sandbox=1：$r"
+f=$(num "$r" fixed)
+[ "${f:-0}" -ge 1 ] && ok "和解成功计入 fixed>=1（$f）" || bad "和解成功没计 fixed：$r"
+has "$r" 'rollback' && bad "和解成功仍报 rollback：$r" || ok "和解成功不报 rollback"
+has "$r" 'sandbox_stale' && bad "和解成功仍报 sandbox_stale：$r" || ok "和解成功不报 sandbox_stale"
+has "$r" 'sandbox_gone' && bad "和解成功仍混入 sandbox_gone：$r" || ok "和解成功不混入 sandbox_gone"
+has "$r" 'retry=' && bad "和解成功仍安排重试：$r" || ok "和解成功不安排重试"
+has "$out" '并发挂载' && ok "日志说明与 SI 并发挂载" || bad "日志没有并发挂载原因：$out"
+has "$out" '已撤掉本模块的额外层' && ok "日志说明撤掉了本模块刚挂的额外层" \
+  || bad "日志没有撤层说明：$out"
 n=$(awk '$5 == "/storage/emulated/0" { n++ } END { print n + 0 }' "$MI" 2>/dev/null)
-[ "$n" = 2 ] && ok "并发挂载保留现状（$n 层）" || bad "并发挂载后层数不对：$n"
+[ "$n" = 1 ] && ok "最终 target 只剩 1 层（$n）" || bad "最终层数不对：$n"
+top=$(awk '$5 == "/storage/emulated/0" { r = $4 } END { print r }' "$MI" 2>/dev/null)
+case "$top" in
+  */Android/data/com.victim/*) ok "剩下的 1 层仍是本包沙箱（$top）" ;;
+  *) bad "剩下的层不是本包沙箱：$top" ;;
+esac
+grep -q ' failed' "$D44/.repairs" 2>/dev/null \
+  && bad "和解写了 .repairs failed（会触发 180s 退避）：$(cat "$D44/.repairs" 2>/dev/null)" \
+  || ok "和解不写 .repairs failed（不触发 180s 退避）"
+grep -qE '^(stale|rollback|overlay) ' "$D44/.sandbox_report" 2>/dev/null \
+  && bad "和解成功仍写 stale/rollback/overlay 报告：$(cat "$D44/.sandbox_report" 2>/dev/null)" \
+  || ok "和解成功不写 stale/rollback/overlay 报告"
+grep -qE '^rebuilt com\.victim$' "$D44/.sandbox_report" 2>/dev/null \
+  && ok "报告写 rebuilt com.victim" || bad "报告缺少 rebuilt：$(cat "$D44/.sandbox_report" 2>/dev/null)"
 
-# ---------- 45) 沙箱卸了但原根恢复失败：stale，不谎报已回滚 ----------
+# ---------- 45) 沙箱卸了但原根恢复失败：kind=rollback，不谎报已回滚 ----------
 D45=$T/data45; seed_seen "$D45" || exit 1
 base_mi
 printf '103 100 0:50 / /storage/emulated/0 rw - fuse /dev/fuse rw\n' >> "$MI"
@@ -1006,11 +1135,15 @@ BIND_BAD=0; RESTORE_FAIL=0
 has "$out" '原 FUSE 根恢复失败' && ok "恢复失败有明确日志" || bad "没有输出恢复失败：$out"
 has "$out" '已回滚' && bad "恢复失败仍宣称已回滚：$out" || ok "恢复失败不谎报已回滚"
 has "$r" 'rollback' && ok "恢复失败打 rollback tag" || bad "恢复失败没有 rollback tag：$r"
-has "$r" 'sandbox_stale' && ok "恢复失败按 sandbox_stale 上报" || bad "恢复失败没有报 stale：$r"
+has "$r" 'sandbox_stale' && bad "恢复失败仍报 sandbox_stale（日志会喊僵死）：$r" \
+  || ok "恢复失败不再报 sandbox_stale"
 has "$r" 'sandbox_gone' && bad "恢复失败仍混入 sandbox_gone：$r" || ok "恢复失败不混入 sandbox_gone"
 has "$r" 'retry=' && bad "恢复失败仍安排重试：$r" || ok "恢复失败不安排重试"
-grep -qxF 'stale com.victim' "$D45/.sandbox_report" 2>/dev/null \
-  && ok "恢复失败按 stale 上报（不是 gone）" || bad "恢复失败没有按 stale 上报：$(cat "$D45/.sandbox_report" 2>/dev/null)"
+has "$r" 'broken=1' && ok "恢复失败计 broken（return 6）" || bad "恢复失败没有计 broken：$r"
+grep -qE '^rollback com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] reason=rollback$' \
+  "$D45/.sandbox_report" 2>/dev/null \
+  && ok "恢复失败按 kind=rollback 上报（带 pid/uid/ns，不是 stale/gone）" \
+  || bad "恢复失败报告 kind 不对：$(cat "$D45/.sandbox_report" 2>/dev/null)"
 n=$(awk '$5 == "/storage/emulated/0" { n++ } END { print n + 0 }' "$MI" 2>/dev/null)
 [ "$n" = 0 ] && ok "恢复失败后 target 没有挂载（保留现状）" || bad "恢复失败后 target 意外有 $n 层"
 
@@ -1319,6 +1452,14 @@ has "$out" '已把原 FUSE 根挂回' && ok "root=/0 回滚后挂回原根" || b
 grep -q ' 0:50 /0 /storage/emulated/0 ' "$MI" 2>/dev/null \
   && ok "挂回后 root 仍是原 root /0" || bad "挂回后 root 不是 /0：$(cat "$MI")"
 has "$r" 'sandbox_gone' && ok "root=/0 回滚完成按 gone 上报" || bad "root=/0 回滚状态不对：$r"
+grep -qE '^[0-9]+\.[0-9]+ com\.victim /@sandbox failed ctx=0:50@testboot@mnt:\[4026532001\] mono=[0-9]+ reason=bindfail$' \
+  "$D59/.repairs" 2>/dev/null \
+  && ok "回滚完成仍写 failed 行并带 reason=bindfail（退避不丢）" \
+  || bad "回滚完成 failed 行缺 reason：$(cat "$D59/.repairs" 2>/dev/null)"
+grep -qE '^gone com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] reason=bindfail isolated=0$' \
+  "$D59/.sandbox_report" 2>/dev/null \
+  && ok "回滚完成按 gone 上报，带 pid/uid/ns/reason=bindfail" \
+  || bad "回滚完成 gone 报告不对：$(cat "$D59/.sandbox_report" 2>/dev/null)"
 
 # ---------- 60) 普通根 root=/0：恢复后 root 不符 → rollback，不谎报 ----------
 D60=$T/data60; seed_seen "$D60" || exit 1
@@ -1331,7 +1472,13 @@ BIND_WRONG_SRC=0; RESTORE_BAD_ROOT=0
 has "$out" '原 FUSE 根恢复失败' && ok "恢复后 root 不符会报恢复失败" || bad "root 不符没报失败：$out"
 has "$out" '已把原 FUSE 根挂回' && bad "root 不符却宣称已挂回：$out" || ok "root 不符不谎报已挂回"
 has "$r" 'rollback' && ok "root 不符打 rollback tag" || bad "root 不符没有 rollback：$r"
-has "$r" 'sandbox_stale' && ok "root 不符按 sandbox_stale 上报" || bad "root 不符没有报 stale：$r"
+has "$r" 'sandbox_stale' && bad "root 不符仍报 sandbox_stale（日志会喊僵死）：$r" \
+  || ok "root 不符不再报 sandbox_stale"
+has "$r" 'broken=1' && ok "root 不符计 broken（return 6）" || bad "root 不符没有计 broken：$r"
+grep -qE '^rollback com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] reason=rollback$' \
+  "$D60/.sandbox_report" 2>/dev/null \
+  && ok "root 不符按 kind=rollback 上报（带 pid/uid/ns）" \
+  || bad "root 不符报告 kind 不对：$(cat "$D60/.sandbox_report" 2>/dev/null)"
 
 # ---------- 61) 普通根 root=/0：umount 未生效 → 不 restore ----------
 D61=$T/data61; seed_seen "$D61" || exit 1
@@ -1530,6 +1677,250 @@ grep -q '/storage/emulated/0' "$T/umount.log" 2>/dev/null \
   && ok "先卸下普通 FUSE 根再 bind" || bad "没有卸普通 FUSE 根：$(cat "$T/umount.log" 2>/dev/null)"
 grep -q '/Android/data/com.victim/sdcard /storage/emulated/0 ' "$P/129/mountinfo" 2>/dev/null \
   && ok "目标上最终是沙箱" || bad "目标没换成沙箱：$(cat "$P/129/mountinfo" 2>/dev/null)"
+
+# ---------- 70) 端到端 FUSE=0:300（huge dev 编码）rebuild：不依赖 SI_TEST_FDEV 短路 ----------
+# v2.2.1 回归现场：真实 `stat -c %d` = 1048620（new_encode_dev(0:300)），旧解码 /256、%256
+# 会算成 4096:44，使 bind 后校验永远失败。本用例：
+#   - self/host FUSE 设备号设为 0:300；
+#   - 不传 SI_TEST_FDEV/SI_TEST_SRC_DEV（dev_of_path 走真实 `stat -c %d` 分支）；
+#   - BIN2 假 stat 对 $SRC 下路径回显 1048620，mount stub 用 SI_TEST_MOUNT_DEV=0:300；
+#   - 断言 rebuild 成功、报告/退避/G 证据都符合 0:300 几何。
+# 反向验证（不改仓库）：把副本脚本 dev_of_path 的解码改回 `_dop/256`、`_dop%256`，
+# 本用例必须 FAIL（证明它真的能抓 P0 回归，而不是恒真）。
+D70=$T/data70; mkdir -p "$D70"
+rm -f "$P/1/mountinfo"
+# 种子 starttime 故意用 999（与 /proc/123/stat 的 1000 不同）：首轮仍可凭“源+属主”回落重建；
+# 第二轮 K 才会按真实身份指纹（uid/start=1000）追加一条新证据，用来断言 K 登记。
+printf 'com.victim|%s|%s|%s|999|/0/Android/data/com.victim/sdcard\n' \
+  "$TEST_BOOT" "$TEST_NS" "$TEST_UID" > "$D70/.sandbox_seen"
+base_mi 0:300; setup_src || exit 1
+self_mi 0:300
+NO_FDEV_HOOK=1; FAKE_D=1048620; MOUNT_DEV=0:300
+out=$(run_fix "$D70" 0); r=$(result "$out")
+has "$r" 'sandbox=1' && ok "0:300（raw 1048620）端到端 rebuild 成功（sandbox=1）" \
+  || bad "0:300 端到端 rebuild 失败（解码回归？）：$r / $out"
+has "$r" 'sandbox_gone' && bad "0:300 重建被报 sandbox_gone：$r" || ok "0:300 重建不报 sandbox_gone"
+has "$r" 'bindfail' && bad "0:300 重建被报 bindfail：$r" || ok "0:300 重建不报 bindfail"
+has "$r" 'rollback' && bad "0:300 重建被报 rollback：$r" || ok "0:300 重建不报 rollback"
+has "$r" 'sandbox_stale' && bad "0:300 重建被报 sandbox_stale：$r" || ok "0:300 重建不报 stale"
+f=$(num "$r" fixed)
+[ "${f:-0}" -ge 1 ] && ok "0:300 重建计入 fixed>=1（$f）" || bad "0:300 重建没计 fixed：$r"
+grep -qx '0:300' "$D70/.fuse_dev" 2>/dev/null \
+  && ok ".fuse_dev 记录宿主 FUSE=0:300" || bad ".fuse_dev 不是 0:300：$(cat "$D70/.fuse_dev" 2>/dev/null)"
+grep -qxE '^rebuilt com\.victim$' "$D70/.sandbox_report" 2>/dev/null \
+  && ok "0:300 重建报告写 rebuilt com.victim" \
+  || bad "0:300 重建报告缺 rebuilt：$(cat "$D70/.sandbox_report" 2>/dev/null)"
+grep -q ' /@sandbox failed' "$D70/.repairs" 2>/dev/null \
+  && bad "0:300 重建写了 /@sandbox failed：$(cat "$D70/.repairs" 2>/dev/null)" \
+  || ok "0:300 重建没有 /@sandbox failed（不触发 180s 退避）"
+grep -q ' failed' "$D70/.repairs" 2>/dev/null \
+  && bad "0:300 重建仍写 .repairs failed：$(cat "$D70/.repairs" 2>/dev/null)" \
+  || ok "0:300 重建 .repairs 无 failed"
+n=$(awk '$5 == "/storage/emulated/0" { n++ } END { print n + 0 }' "$MI" 2>/dev/null)
+[ "$n" = 1 ] && ok "0:300 重建后 target 恰 1 层（$n）" || bad "0:300 重建后层数不对：$n"
+dev0=$(awk '$5 == "/storage/emulated/0" { d = $3 } END { print d }' "$MI" 2>/dev/null)
+[ "$dev0" = "0:300" ] && ok "重建后沙箱层 dev=0:300（与解码结果一致）" \
+  || bad "重建后沙箱层 dev 不是 0:300：$dev0"
+top0=$(awk '$5 == "/storage/emulated/0" { r = $4 } END { print r }' "$MI" 2>/dev/null)
+case "$top0" in
+  */Android/data/com.victim/sdcard) ok "重建后栈顶是本包沙箱 root（$top0）" ;;
+  *) bad "重建后栈顶 root 不对：$top0" ;;
+esac
+# 第二轮：健康视角 → K 证据按真实 uid/starttime 追加新行；不重复重建、不产生事件报告。
+out=$(run_fix "$D70" 0); r=$(result "$out")
+has "$r" 'fixed=0' && ok "第二轮健康扫描 fixed=0（不重复重建）" || bad "第二轮又重建/修复：$r"
+has "$r" 'sandbox=' && bad "第二轮又报 sandbox=（重复重建）：$r" || ok "第二轮不报 sandbox="
+has "$r" 'broken=0' && ok "第二轮 broken=0（0:300 几何被判健康）" || bad "第二轮 broken 不是 0：$r"
+n=$(wc -l < "$D70/.sandbox_seen" 2>/dev/null)
+[ "${n:-0}" = 2 ] && ok "K 证据登记：旧指纹种子行 + 本轮 uid/start 新行（共 2 行）" \
+  || bad "K 证据行数不对（$n）：$(cat "$D70/.sandbox_seen" 2>/dev/null)"
+grep -qxF "com.victim|$TEST_BOOT|$TEST_NS|$TEST_UID|1000|/0/Android/data/com.victim/sdcard" \
+  "$D70/.sandbox_seen" 2>/dev/null \
+  && ok "K 证据把 0:300 几何识别为健康沙箱并登记身份" \
+  || bad "K 证据没有登记：$(cat "$D70/.sandbox_seen" 2>/dev/null)"
+[ ! -s "$D70/.sandbox_report" ] && ok "第二轮报告为空（无 stale/gone/skip 事件）" \
+  || bad "第二轮报告非空：$(cat "$D70/.sandbox_report" 2>/dev/null)"
+NO_FDEV_HOOK=0; FAKE_D=""; MOUNT_DEV=""
+self_mi 0:50
+
+# ---------- 71) RS TN=3 同源叠层：3 层都是本包 dev/root → sandbox_overlay ----------
+D71=$T/data71; seed_seen "$D71" || exit 1
+cat > "$MI" <<'M'
+101 100 0:50 / /mnt/user/0/emulated rw - fuse /dev/fuse rw
+102 100 0:50 / /storage/emulated rw - fuse /dev/fuse rw
+200 1 0:50 /0/Android/data/com.victim/sdcard /storage/emulated/0 rw - fuse /dev/fuse rw
+201 200 0:50 /0/Android/data/com.victim/sdcard /storage/emulated/0 rw - fuse /dev/fuse rw
+202 201 0:50 /0/Android/data/com.victim/sdcard /storage/emulated/0 rw - fuse /dev/fuse rw
+M
+out=$(run_fix "$D71" 0); r=$(result "$out")
+has "$r" 'sandbox_overlay' && ok "TN=3 同源叠层 → skipped=sandbox_overlay" \
+  || bad "TN=3 同源叠层没有报 sandbox_overlay：$r"
+has "$r" 'sandbox_stale' && bad "TN=3 同源叠层被误报 stale：$r" || ok "TN=3 同源叠层不误报 stale"
+has "$r" 'rollback' && bad "TN=3 同源叠层被误判 rollback：$r" || ok "TN=3 同源叠层不误判 rollback"
+has "$r" 'fixed=0' && ok "TN=3 同源叠层不计 fixed" || bad "TN=3 同源叠层仍计 fixed：$r"
+has "$r" 'broken=0' && ok "TN=3 同源叠层不计 broken" || bad "TN=3 同源叠层被计入 broken：$r"
+has "$out" '同源叠层 3 层' && ok "日志按 3 层同源叠层说明" || bad "日志没有 3 层同源叠层：$out"
+case "$out" in
+  *'沙箱僵死'*) bad "TN=3 同源叠层日志仍喊沙箱僵死：$out" ;;
+  *) ok "TN=3 同源叠层日志不喊沙箱僵死" ;;
+esac
+grep -qE '^overlay com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] tn=3$' \
+  "$D71/.sandbox_report" 2>/dev/null \
+  && ok "TN=3 overlay 报告行带 pid/uid/ns/tn=3" \
+  || bad "TN=3 overlay 报告行不对：$(cat "$D71/.sandbox_report" 2>/dev/null)"
+grep -qE '^(stale|rollback) ' "$D71/.sandbox_report" 2>/dev/null \
+  && bad "TN=3 同源叠层仍写 stale/rollback 报告：$(cat "$D71/.sandbox_report" 2>/dev/null)" \
+  || ok "TN=3 同源叠层不写 stale/rollback 报告"
+[ "$(wc -l < "$D71/.sandbox_seen" 2>/dev/null)" = 1 ] \
+  && ok "TN=3 同源叠层没有登记新的 K 证据" || bad "TN=3 同源叠层登记了 K：$(cat "$D71/.sandbox_seen" 2>/dev/null)"
+[ ! -s "$T/mount.log" ] && [ ! -s "$T/umount.log" ] && ok "TN=3 同源叠层不动挂载" \
+  || bad "TN=3 同源叠层仍动挂载：$(cat "$T/mount.log" "$T/umount.log" 2>/dev/null)"
+
+# ---------- 72) RS TN=3 中间一层他源 → rollback（reason=overlay tn=3），不是 stale ----------
+D72=$T/data72; seed_seen "$D72" || exit 1
+cat > "$MI" <<'M'
+101 100 0:50 / /mnt/user/0/emulated rw - fuse /dev/fuse rw
+102 100 0:50 / /storage/emulated rw - fuse /dev/fuse rw
+200 1 0:50 /0/Android/data/com.victim/sdcard /storage/emulated/0 rw - fuse /dev/fuse rw
+201 200 0:50 / /storage/emulated/0 rw - fuse /dev/fuse rw
+202 201 0:50 /0/Android/data/com.victim/sdcard /storage/emulated/0 rw - fuse /dev/fuse rw
+M
+out=$(run_fix "$D72" 0); r=$(result "$out")
+has "$r" 'rollback' && ok "TN=3 中间他源层 → skipped=rollback" || bad "TN=3 中间他源层没有报 rollback：$r"
+has "$r" 'sandbox_stale' && bad "TN=3 中间他源层被误报 stale：$r" || ok "TN=3 中间他源层不误报 stale"
+has "$r" 'sandbox_overlay' && bad "TN=3 他源叠层被误判成同源 overlay：$r" || ok "TN=3 他源叠层不误判 overlay"
+has "$r" 'broken=0' && ok "TN=3 他源叠层不计 broken（跨 ns 不能原地修）" || bad "TN=3 他源叠层被计入 broken：$r"
+has "$out" '残留未卸干净' && ok "TN=3 他源叠层日志说明残留未卸干净" || bad "TN=3 他源叠层日志原因不明：$out"
+grep -qE '^rollback com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] reason=overlay tn=3$' \
+  "$D72/.sandbox_report" 2>/dev/null \
+  && ok "TN=3 他源叠层报告 kind=rollback reason=overlay tn=3" \
+  || bad "TN=3 他源叠层报告不对：$(cat "$D72/.sandbox_report" 2>/dev/null)"
+grep -qE '^stale ' "$D72/.sandbox_report" 2>/dev/null \
+  && bad "TN=3 他源叠层仍写成 stale：$(cat "$D72/.sandbox_report" 2>/dev/null)" \
+  || ok "TN=3 他源叠层不写成 stale"
+[ "$(wc -l < "$D72/.sandbox_seen" 2>/dev/null)" = 1 ] \
+  && ok "TN=3 他源叠层没有登记新的 K 证据" || bad "TN=3 他源叠层登记了 K：$(cat "$D72/.sandbox_seen" 2>/dev/null)"
+[ ! -s "$T/mount.log" ] && [ ! -s "$T/umount.log" ] && ok "TN=3 他源叠层不动挂载" \
+  || bad "TN=3 他源叠层仍动挂载"
+
+# ---------- 73) RS 同源叠层 dry-run：只报 sandbox_overlay，不写状态/不动挂载 ----------
+D73=$T/data73; rm -rf "$D73"; mkdir -p "$D73"
+cat > "$MI" <<'M'
+101 100 0:50 / /mnt/user/0/emulated rw - fuse /dev/fuse rw
+102 100 0:50 / /storage/emulated rw - fuse /dev/fuse rw
+200 1 0:50 /0/Android/data/com.victim/sdcard /storage/emulated/0 rw - fuse /dev/fuse rw
+201 200 0:50 /0/Android/data/com.victim/sdcard /storage/emulated/0 rw - fuse /dev/fuse rw
+M
+out=$(run_fix "$D73" 1); r=$(result "$out")
+has "$r" 'sandbox_overlay' && ok "-n 同源叠层 RESULT 仍报 skipped=sandbox_overlay" \
+  || bad "-n 没有报 sandbox_overlay：$r"
+has "$r" 'sandbox_stale' && bad "-n 同源叠层被误报 stale：$r" || ok "-n 同源叠层不误报 stale"
+has "$out" '同源叠层' && ok "-n 日志仍说明同源叠层" || bad "-n 日志没有同源叠层：$out"
+[ ! -e "$D73/.sandbox_report" ] && ok "-n 不写 .sandbox_report" \
+  || bad "-n 写了 .sandbox_report：$(cat "$D73/.sandbox_report" 2>/dev/null)"
+[ ! -e "$D73/.repairs" ] && ok "-n 不写 .repairs" \
+  || bad "-n 写了 .repairs：$(cat "$D73/.repairs" 2>/dev/null)"
+[ ! -e "$D73/.fuse_dev" ] && ok "-n 不写 .fuse_dev" \
+  || bad "-n 写了 .fuse_dev：$(cat "$D73/.fuse_dev" 2>/dev/null)"
+[ ! -s "$T/mount.log" ] && [ ! -s "$T/umount.log" ] && ok "-n 同源叠层不 mount/umount" \
+  || bad "-n 同源叠层动了挂载：$(cat "$T/mount.log" "$T/umount.log" 2>/dev/null)"
+
+# ---------- 74) RB bind 后 n>1 且撤不干净（umount 失败）→ rollback reason=overlay tn=2 ----------
+D74=$T/data74; seed_seen "$D74" || exit 1
+base_mi; setup_src || exit 1
+BIND_EXTRA=1; UMOUNT_FAIL=2
+out=$(run_fix "$D74" 0); r=$(result "$out")
+BIND_EXTRA=0; UMOUNT_FAIL=0
+has "$r" 'rollback' && ok "RB n>1 撤不干净 → skipped=rollback" || bad "RB n>1 撤不干净没有报 rollback：$r"
+has "$r" 'broken=1' && ok "RB n>1 撤不干净计 broken=1（return 6）" || bad "RB n>1 撤不干净 broken 不对：$r"
+has "$r" 'sandbox_stale' && bad "RB n>1 撤不干净仍报 sandbox_stale：$r" || ok "RB n>1 撤不干净不报 stale"
+has "$r" 'fixed=0' && ok "RB n>1 撤不干净不计 fixed" || bad "RB n>1 撤不干净仍计 fixed：$r"
+has "$out" '并发挂载' && ok "RB n>1 日志说明并发挂载" || bad "RB n>1 日志原因不明：$out"
+has "$out" '保留现状' && ok "RB n>1 日志说明保留现状" || bad "RB n>1 日志没有保留现状：$out"
+grep -qE '^rollback com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] reason=overlay tn=2$' \
+  "$D74/.sandbox_report" 2>/dev/null \
+  && ok "RB n>1 报告 kind=rollback reason=overlay tn=2" \
+  || bad "RB n>1 报告不对：$(cat "$D74/.sandbox_report" 2>/dev/null)"
+grep -q ' failed' "$D74/.repairs" 2>/dev/null \
+  && bad "RB n>1 写了 .repairs failed：$(cat "$D74/.repairs" 2>/dev/null)" \
+  || ok "RB n>1 不写 .repairs failed（不触发退避重试）"
+n=$(awk '$5 == "/storage/emulated/0" { n++ } END { print n + 0 }' "$MI" 2>/dev/null)
+[ "$n" = 2 ] && ok "RB n>1 撤不干净保留现状（target 仍 2 层，$n）" || bad "RB n>1 后 target 层数不对：$n"
+top=$(awk '$5 == "/storage/emulated/0" { r = $4 } END { print r }' "$MI" 2>/dev/null)
+case "$top" in
+  */Android/data/com.victim/*) ok "RB n>1 后栈顶仍是本包沙箱（$top）" ;;
+  *) bad "RB n>1 后栈顶不是本包沙箱：$top" ;;
+esac
+
+# ---------- 75) RB 撤层后 n==1 但不是本包沙箱 → reason=stack tn=1（不再 overlay tn=1） ----------
+D75=$T/data75; seed_seen "$D75" || exit 1
+base_mi; setup_src || exit 1
+BIND_EXTRA=1; BIND_WRONG_SRC=1
+out=$(run_fix "$D75" 0); r=$(result "$out")
+BIND_EXTRA=0; BIND_WRONG_SRC=0
+has "$r" 'rollback' && ok "RB 撤到 n==1 非本包 → skipped=rollback" || bad "RB 撤层后非本包没有报 rollback：$r"
+has "$r" 'broken=1' && ok "RB 撤层后非本包计 broken=1（return 6）" || bad "RB 撤层后非本包 broken 不对：$r"
+has "$r" 'sandbox_stale' && bad "RB 撤层后非本包仍报 sandbox_stale：$r" || ok "RB 撤层后非本包不报 stale"
+has "$out" '撤层后栈顶不是本包沙箱' && ok "RB 撤层后非本包日志文案正确" \
+  || bad "RB 撤层后日志文案不对：$out"
+grep -qE '^rollback com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] reason=stack tn=1$' \
+  "$D75/.sandbox_report" 2>/dev/null \
+  && ok "RB 撤层后 n==1 报告 reason=stack tn=1（无 overlay tn=1 矛盾）" \
+  || bad "RB 撤层后 n==1 报告不对：$(cat "$D75/.sandbox_report" 2>/dev/null)"
+grep -q 'reason=overlay tn=1' "$D75/.sandbox_report" 2>/dev/null \
+  && bad "出现矛盾的 reason=overlay tn=1：$(cat "$D75/.sandbox_report" 2>/dev/null)" \
+  || ok "没有 reason=overlay tn=1 矛盾组合"
+grep -q ' failed' "$D75/.repairs" 2>/dev/null \
+  && bad "RB 撤层后非本包写了 .repairs failed：$(cat "$D75/.repairs" 2>/dev/null)" \
+  || ok "RB 撤层后非本包不写 .repairs failed"
+n=$(awk '$5 == "/storage/emulated/0" { n++ } END { print n + 0 }' "$MI" 2>/dev/null)
+[ "$n" = 1 ] && ok "RB 撤层后目标保留 1 层（$n）" || bad "RB 撤层后目标层数不对：$n"
+top=$(awk '$5 == "/storage/emulated/0" { r = $4 } END { print r }' "$MI" 2>/dev/null)
+case "$top" in
+  /0/Android/data/com.victim/*) bad "RB 撤层后栈顶意外是本包沙箱：$top" ;;
+  *) ok "RB 撤层后剩余层不是本包沙箱（$top）" ;;
+esac
+
+# ---------- 76) RS 防御分支 rsn==0：无 /storage/emulated/0 栈但 SB 行存在 → reason=no-root ----------
+# rev1 F7 / rev2 m9：RS 分支原来把 rsn=0 也当“栈顶不符”报 reason=stack（日志里栈顶为空）。
+# 现在 rsn==0 单独报 reason=no-root，日志“没有可识别的 /storage/emulated/0 挂载栈”。
+# 受控 geometry：应用 ns 里没有 /storage/emulated/0 行，但有一条 SB 条件成立的行
+# （mountpoint=/storage/emulated/1，root=/1/Android/data/com.victim/sdcard，过 identity），
+# 使 awk 输出 RS 且 TN=0 —— 这是生产里几乎不可达、但必须 fail-closed 的防御分支。
+D76=$T/data76; seed_seen "$D76" || exit 1
+self_mi 0:50
+cat > "$MI" <<'M'
+101 100 0:50 / /mnt/user/0/emulated rw - fuse /dev/fuse rw
+102 100 0:50 / /storage/emulated rw - fuse /dev/fuse rw
+200 1 0:50 /1/Android/data/com.victim/sdcard /storage/emulated/1 rw - fuse /dev/fuse rw
+M
+out=$(run_fix "$D76" 0); r=$(result "$out")
+has "$r" 'sandbox_stale' && ok "无 /storage/emulated/0 栈 → skipped=sandbox_stale（防御分支）" \
+  || bad "防御分支没有报 sandbox_stale：$r"
+has "$r" 'broken=0' && ok "防御分支不计 broken（跨 ns 不能原地修）" || bad "防御分支被计入 broken：$r"
+has "$r" 'sandbox_gone' && bad "防御分支被误报可重建 sandbox_gone：$r" || ok "防御分支不误报 sandbox_gone"
+has "$r" 'rollback' && bad "防御分支被误报 rollback：$r" || ok "防御分支不误报 rollback"
+has "$r" 'sandbox_overlay' && bad "防御分支被误报 overlay：$r" || ok "防御分支不误报 overlay"
+has "$out" '没有可识别的 /storage/emulated/0 挂载栈' \
+  && ok "日志说明“没有可识别的 /storage/emulated/0 挂载栈”" \
+  || bad "防御分支日志文案不对：$out"
+case "$out" in
+  *'target 栈顶'*) bad "防御分支仍走“栈顶不符”文案（空栈顶）：$out" ;;
+  *) ok "防御分支不走“栈顶不符”文案（不打印空栈顶）" ;;
+esac
+grep -qE '^stale com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] reason=no-root$' \
+  "$D76/.sandbox_report" 2>/dev/null \
+  && ok "防御分支报告 reason=no-root（不是 stack）" \
+  || bad "防御分支报告不对：$(cat "$D76/.sandbox_report" 2>/dev/null)"
+grep -q 'reason=stack' "$D76/.sandbox_report" 2>/dev/null \
+  && bad "防御分支仍写 reason=stack：$(cat "$D76/.sandbox_report" 2>/dev/null)" \
+  || ok "防御分支不写 reason=stack"
+[ "$(wc -l < "$D76/.sandbox_seen" 2>/dev/null)" = 1 ] \
+  && ok "防御分支不登记 K 证据" || bad "防御分支登记了 K：$(cat "$D76/.sandbox_seen" 2>/dev/null)"
+[ ! -s "$T/mount.log" ] && [ ! -s "$T/umount.log" ] && ok "防御分支不 mount/umount" \
+  || bad "防御分支动了挂载：$(cat "$T/mount.log" "$T/umount.log" 2>/dev/null)"
+# 收尾：恢复 self_mi，避免影响后续（当前是最后一个用例，仍保持整洁）。
+self_mi 0:50
 
 echo
 [ "$fail" = 0 ] && { echo "sandbox.test: PASS"; exit 0; }

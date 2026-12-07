@@ -35,7 +35,8 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
   只看 tracefs 文件是否存在会被只读 tracefs 或裁剪内核骗过。
 - **轮询降级**：tracefs 缺失、kprobe 注册失败、自检失败或事件通道被占用时自动转轮询，
   原因写入 `status.json`；tracefs/kprobe 恢复可用时会尝试切回事件模式，通道被占用则定期探测是否空闲。
-- **身份与层保护**：沙箱根必须属于该包；沙箱所在设备号必须等于 FUSE 层设备号；
+- **身份与层保护**：沙箱根必须属于该包；目标已挂载时，其设备号必须等于该 target 的预期层
+  （普通允许目录与 `Android/media` 为宿主 FUSE，`Android/data|obb` 为本包沙箱）；
   源目录在宿主机和应用 namespace 里都必须可见。任何一条不满足就跳过，不猜着挂。
 - **先验后拆、失败回滚**：修复前确认目标现状，bind 后校验设备号与挂载条数；
   校验不通过立即 umount 回滚，不留下“看起来挂上了”的坏状态。只有沙箱确实卸干净
@@ -43,7 +44,10 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
   root=`/0` 优先从 FUSE 层 `/0` 挂回），校验“一层、设备号、root”都等于原值才算挂回；
   卸不干净或恢复后对不上就保留现状并报 `rollback`。
 - **重建沙箱的边界**：主扫描只在 `/storage/emulated/0` 栈顶是本包沙箱且只有一层时才认为
-  健康；叠层/被其他层盖住会报 `rollback`/`sandbox_stale` 并提示重启应用。拆普通 FUSE 根
+  健康；多层时按性质分开报：同源叠层（每层都是本包沙箱，功能通常正常）报 `sandbox_overlay`，
+  可忽略、重启应用后清理；他源残留报 `rollback`，旧 FUSE 会话/栈顶不符才报 `sandbox_stale`，
+  后两者都提示重启应用。`dev_of_path()` 已按内核 dev_t 编码正确解码（FUSE minor≥256 不再算错），
+  FUSE 重挂后的沙箱重建恢复自愈（v2.2.2 修复 v2.2.1 回归）。拆普通 FUSE 根
   只认本 boot、同 namespace、同进程（uid + `starttime` 都一致）的 `.sandbox_seen` 证据；
   没有同 ns 证据（升级后首次、同 boot 换了 namespace）时普通根（root=`/` 或 `/0`）不卸不
   bind，报 `sandbox_skip`，只补目标本来没有挂载（n=0）的包。
@@ -61,7 +65,9 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
   boot 和 namespace，任一变化立即失效。退避计时用 `/proc/uptime` 的单调时钟，系统时间被
   修改不会让退避提前到期或无限延长；没有单调时钟列、只有墙钟的失败行按“无退避”处理。沙箱重建与
   共享目录修复共用这套退避，RESULT 带 `retry=`（仍是剩余秒数），不会因为一次坏包每轮
-  重复 bind/回滚。
+  重复 bind/回滚。failed 行在固定列尾部追加 `reason=`（如 `source`/`source_ns`/`umount`/
+  `bind`/`bindfail`/`unreadable`/`shared`/`no-target` 等），便于定位失败环节；退避解析只认
+  固定列，旧行照常读。
 - **PID/ns 再校验**：扫描时记下进程的 starttime（`/proc/<pid>/stat` 第 22 字段）、uid 和
   mount namespace；真正 bind/umount 前再读一次，任一不一致就跳过（`skipped=pid_changed`），
   不碰挂载。扫描到动手之间的极短窗口仍无法完全消除。
@@ -83,10 +89,10 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
 - 进程范围：主进程与 `pkg:push` 这类常见子进程按 `ps args` 的基础包名匹配配置与身份，
   都能修复；同一包的不同 namespace 分别处理。uid 90000–99999 的 isolated 子进程（如微信
   xweb_sandboxed）不是 SI 隔离对象，直接跳过。
-- 状态：`status.json`（含四类沙箱状态）、模块列表描述、WebUI 面板、模块「操作」按钮文本报告。
+- 状态：`status.json`（含五类沙箱状态；同源叠层 `sandbox_overlay` 不算故障）、模块列表描述、WebUI 面板、模块「操作」按钮文本报告。
 - 日志：`daemon.log`，超过 256 KB 轮转为 `daemon.log.1`；`.repairs` 每轮最多 200 行，启动/裁剪时清理 1 小时前的记录。
 - WebUI：状态、配置、体检、立即修复、重启守护、应用与可访问目录比对、最近 40 行日志、桥接诊断。
-- 兼容性检测：A15/A16/A17 使用同一份 `main.dex`（99,840 B / `65d51f6f…`），运行时按系统能力探测，
+- 兼容性检测：A15/A16/A17 使用同一份 `main.dex`（100,172 B / `55703d62…`），运行时按系统能力探测，
   用户确认后替换 `zygisk-storage-isolation` 的 `main.dex`；自动备份、校验并支持恢复，不动 SI 配置。
 - 无桥接时仍可看：守护进程写 `webroot/snapshot.js`，任何 WebView 打开面板都能显示只读快照。
 - 不联网，不写 `configuration.json`，不修改 SI 的隔离记录；卸载时清理守护、kprobe、trace 实例和数据目录
@@ -108,7 +114,7 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
 守护进程要重启后才换成新代码。重启前，面板/「操作」按钮读到的仍是重启前的状态，
 版本号却已经是新模块的——这属于正常现象。
 
-**补丁状态**：兼容性检测只处理 `zygisk-storage-isolation/main.dex`。如果检测到旧版 `main.dex`（88,336 B / `5413a01b…`、v2.1 92,856 B / `2f3ca326…`、
+**补丁状态**：兼容性检测只处理 `zygisk-storage-isolation/main.dex`。如果检测到旧版 `main.dex`（88,336 B / `5413a01b…`、v2.1 92,856 B / `2f3ca326…`、v2.2.0 99,840 B / `5e342a66…`、
 中间版 99,804 B / `f7ffc4b5…`），卡片显示为 `patched-legacy`；点「升级到通用版」时先备份为 `main.dex.legacy.<时间戳>`，再安装
 通用 dex，已有原版备份保留。升级后重新 `check`，按卡片状态操作。
 
@@ -116,8 +122,9 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
 
 - 仓库：[lukka-hub/si-mount-fix](https://github.com/lukka-hub/si-mount-fix)，
   `update.json` 与 Release 资产都以这里为准。
-- 当前版本：v2.2.0 / versionCode 2200；版本只有一个来源：`module.prop` 的 `version=v2.2.0`
-  与 `versionCode=2200`。
+- 当前版本：v2.2.2 / versionCode 2220；版本只有一个来源：`module.prop` 的 `version=v2.2.2`
+  与 `versionCode=2220`。本版不更新兼容性 `main.dex`（仍是 100,172 B / `55703d62…`），
+  只修挂载自愈与沙箱状态分类。
 - `updateJson` 指向仓库 `main` 分支的 `update.json`（Magisk 要求绝对 URL，相对路径拉不到）。
 - `update.json` 按 Magisk 更新格式写：`version` / `versionCode` / `zipUrl` / `changelog`；
   `zipUrl` 指向对应 tag 的 GitHub Release 资产，发版时自动更新。`changelog` 指向
@@ -130,8 +137,8 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
 ## 兼容性检测（main.dex）
 
 **适用**：Android 15/16/17（SDK 35/36/37）+ Zygisk 模块 **zygisk-storage-isolation v29.0.1**
-（versionCode 89，`main.dex`）。兼容性检测使用一份 `main.dex`（99,840 B / sha256
-`5e342a662f9e553ee7ce4dd666cac3de46b2cb08f86d25d0f768e7df7e8d4b51`）通配 Android 15/16/17，
+（versionCode 89，`main.dex`）。兼容性检测使用一份 `main.dex`（100,172 B / sha256
+`55703d620c3deab81122651289ce77730aebda9464a75d501df0069f044d108c`）通配 Android 15/16/17，
 向下兼容；运行时按系统能力探测，不按 SDK 拆资产。其它模块版本不要使用。
 
 **现象**：SI 的应用列表为空，或隔离应用的导出规则、批量写入、Download 下载不生效。根因是
@@ -153,7 +160,7 @@ server dex，补 server dex 每次开机都会被还原。`main.dex` 是持久�
 
 | 颜色 | 状态 | 含义 |
 |---|---|---|
-| 黄 | 未注入/无法确认 | `original` 可应用；`patched-legacy`（v1.5.8 88,336 B / v2.1 92,856 B / 中间版 99,804 B）可升级/恢复；`unknown` 可强制恢复（有有效原版备份且版本匹配时）；`no-target`/`unsupported` 显示原因，检查可用、动作按钮隐藏；模块版本不匹配时动作置灰 |
+| 黄 | 未注入/无法确认 | `original` 可应用；`patched-legacy`（v1.5.8 88,336 B / v2.1 92,856 B / v2.2.0 99,840 B / 中间版 99,804 B）可升级/恢复；`unknown` 可强制恢复（有有效原版备份且版本匹配时）；`no-target`/`unsupported` 显示原因，检查可用、动作按钮隐藏；模块版本不匹配时动作置灰 |
 | 绿 | 已注入 | `patched`：通用 dex 已写入；重启手机后生效；版本匹配且有原版备份时可恢复；模块版本不匹配时仍为绿色（表示已注入），但动作置灰 |
 | 红 | 错误 | 检查/读取失败或 apply/restore 失败；保留当前文件 |
 
@@ -204,10 +211,10 @@ server dex，补 server dex 每次开机都会被还原。`main.dex` 是持久�
 
 - 原版 `main.dex`：90,740 B，sha256
   `a407674bba778267bac3d50bbdf528fa72fc219f46ef0463ad91bc58a56e82b9`
-- 通用 `main.dex`：99,840 B，sha256
-  `5e342a662f9e553ee7ce4dd666cac3de46b2cb08f86d25d0f768e7df7e8d4b51`
+- 通用 `main.dex`：100,172 B，sha256
+  `55703d620c3deab81122651289ce77730aebda9464a75d501df0069f044d108c`
 - 旧版注入 `main.dex`：88,336 B / `5413a01b…`；v2.1 92,856 B / `2f3ca326…`；
-  中间版 99,804 B / `f7ffc4b5…`
+  v2.2.0 99,840 B / `5e342a66…`；中间版 99,804 B / `f7ffc4b5…`
 
 `check` 按 sha256 + 大小判断：`original`（可应用）、`patched`（已注入通用版）、
 `patched-legacy`（旧版注入，`LEGACY=1`）、`unknown`（未知版本，拒绝操作）、
@@ -373,9 +380,11 @@ sh /data/adb/modules/si-mount-fix/scripts/restart.sh               # 重启守�
 `status.json` 同时提供 `reason`（机器可读）与 `reason_text`（中文短标签，面板/「操作」按钮直接用；
 守护状态没有该字段时，两端保留一份兜底词表）。无桥接时用的只读快照 `webroot/snapshot.js` 里另带
 `config{enabled,mode,interval,min_age}`，面板据此渲染配置。另有 `sandbox_gone` / `sandbox_stale` /
-`sandbox_rollback` / `sandbox_skip` 四个 0/1 字段，表示最近一轮扫描的沙箱问题；最近一轮 fix
-报错时可能仍是上一次的值。`last_fixed` 是“本次修复”的条数，每轮成功扫描都会按本轮 `fixed`
-覆盖（0 也归零），累计值看 `total_fixed`。
+`sandbox_rollback` / `sandbox_skip` / `sandbox_overlay` 五个 0/1 字段，表示最近一轮扫描的沙箱问题；
+`sandbox_overlay` 表示同源叠层（每层都是本包沙箱），功能通常正常，主状态卡/banner 不按故障展示，
+体检/「操作」结果里显示为「沙箱叠层（同源多层，可忽略；重启应用后清理）」；其余四个分别对应
+丢失/僵死/回滚残留/安全跳过。最近一轮 fix 报错时可能仍是上一次的值。`last_fixed` 是“本次修复”的
+条数，每轮成功扫描都会按本轮 `fixed` 覆盖（0 也归零），累计值看 `total_fixed`。
 
 `status.json` 的 `reason`：
 
@@ -418,8 +427,11 @@ sh /data/adb/modules/si-mount-fix/scripts/restart.sh               # 重启守�
 7. **SI 私有格式可能变化**：`configuration.json` 的字段由 SI 决定，解析失败时模块会跳过本轮，
    表现是“在跑但没动作”，而不是误挂。
 8. **假活需重启**：`blind=1` 表示 kprobe 在响但事件读不到，当前版本只提示，不自动重建通道。
-9. **沙箱问题需重启应用**：`sandbox_stale`/`sandbox_rollback`/`sandbox_skip` 分别表示僵死、
-   回滚或叠层残留、安全跳过；模块不会原地强拆，重启该应用让 SI 重建 namespace 即可收敛。
+9. **沙箱问题按状态处置**：`sandbox_stale` 是真正的僵死（旧 FUSE 会话失效或栈顶不符），
+   `sandbox_rollback` 是他源残留/回滚没卸干净，`sandbox_skip` 是证据不足时的安全跳过，这三种
+   需重启该应用让 SI 重建 namespace；`sandbox_overlay` 是同源叠层（每层都是本包沙箱，常见于
+   SI 与模块并发挂载、fork 后再隔离、回滚残留），功能通常正常，可忽略，重启应用后自动清理。
+   模块不会原地强拆。
 10. **root=`/0` 的普通根**：少数设备的 `/storage/emulated/0` 普通 FUSE 根，mountinfo 里的
     root 是 `/0`；回滚时会按原 root（`/` 用 `/storage/emulated`，`/0` 优先从 FUSE 层
     `/0` 挂回、应用看不到时退回 self-bind）恢复，并校验层数、设备号与 root 都与原值一致，
@@ -435,7 +447,8 @@ sh /data/adb/modules/si-mount-fix/scripts/restart.sh               # 重启守�
   （源目录存在且属主匹配才动手）；重建成功后 WebUI 的修复结果会显示“重建沙箱 N 个”。失败后 180 秒内
   不再重试，RESULT 会带 `retry=`，所以短时间反复体检看到同一个包是正常的。同一事件的日志只记一次
   （形如 `沙箱丢失: <包> (pid=… uid=… ns=… reason=… isolated=…, 下一轮重试)`），退避/重试期间不会
-  每轮重复刷屏；应用自愈、事件从本轮报告消失后签名会被清掉，下一次真丢会重新记一条。若这个标记
+  每轮重复刷屏；`stale`/`rollback`/`overlay`/`skip` 也按 `kind|pkg|pid|uid|ns` 签名去重，同样只在
+  事件出现时记一条。应用自愈、事件从本轮报告消失后签名会被清掉，下一次真丢会重新记一条。若这个标记
   持续出现，说明 MediaProvider 被反复杀，检查系统的省电/后台策略，并附上 `daemon.log`、
   `status.json` 反馈。
 - 出现 `skipped=*sandbox_skip*`：包在跑、沙箱却丢了，但本 boot 没有该包同 namespace 的
@@ -447,23 +460,30 @@ sh /data/adb/modules/si-mount-fix/scripts/restart.sh               # 重启守�
   或它从未被隔离过（本 boot 没有该包的 `.sandbox_seen` 证据）且 namespace 里连 `/storage`
   都没有，不是 SI 的隔离对象。模块只报 `na` 并在日志写“isolated/无 storage，跳过”，不写
   退避、不计需修复；这属于正常现象，不用处理。有 seen 证据的普通应用不会落到这里。
-- 出现 `skipped=*rollback*`：沙箱 `umount` 没卸干净、原 FUSE 根恢复失败，或主扫描发现
-  `/storage/emulated/0` 叠了多层。模块保留残留挂载，不会为了“看起来修好了”把父根叠回去，
-  也不会自动重试。**重启该应用**即可收敛；不要反复点修复。
+- 出现 `skipped=*rollback*`：沙箱 `umount` 没卸干净、原 FUSE 根恢复失败，主扫描发现
+  `/storage/emulated/0` 叠了**非本包沙箱**的层（他源残留），或重建时 SI 并发挂载撤不干净。
+  模块保留残留挂载，不会为了“看起来修好了”把父根叠回去，也不会自动重试。
+  **重启该应用**即可收敛；不要反复点修复。
 - 出现 `skipped=*target_missing*`：沙箱锚点/目标目录不存在（`/data/media` 下的沙箱副本、
   或 `Android/{data,media,obb}` 目标），模块不会硬 bind，会说明缺的是哪个路径并计入需修复。
   多为 SI 的沙箱目录被清掉，重启该应用让 SI 重建后再看。
 - 出现 `skipped=*pid_changed*`：扫描之后、动手之前进程重启或换了 namespace；模块跳过本轮、
   不 bind/umount，下一轮按新进程重新扫描即可。
-- 出现 `skipped=*sandbox_stale*`：应用 namespace 里还是旧 FUSE 的僵死挂载（宿主设备号已变、旧会话不存在，
-  应用内读目录会报 `Transport endpoint is not connected`），或 target 栈顶被别的层盖住（不是本包沙箱）；
-  回滚/原根恢复失败也归到这里。跨 namespace 无法修复，模块不会动挂载；重启该应用，让 SI 重建
-  namespace 即可。`sandbox_gone` 会尝试重建，`sandbox_stale` 只能重启应用，两者不要混为一谈。
+- 出现 `skipped=*sandbox_stale*`：应用 namespace 里还是旧 FUSE 的僵死挂载（宿主设备号已变、
+  旧会话不存在，应用内读目录会报 `Transport endpoint is not connected`），或 target 栈顶不是
+  本包沙箱（且不是同源叠层）。跨 namespace 无法修复，模块不会动挂载；重启该应用，让 SI 重建
+  namespace 即可。`sandbox_gone` 会尝试重建，`sandbox_stale` 只能重启应用；回滚/原根恢复失败、
+  重建时并发叠层撤不干净现在归 `rollback`，不再混报僵死。
+- 出现 `skipped=*sandbox_overlay*`：`/storage/emulated/0` 出现同源叠层（每一层的 dev/root 都是
+  本包沙箱），常见于 SI 与模块并发挂载、fork+exec 继承后再隔离、回滚残留。功能通常正常，
+  **不需要处理**，模块不会动这棵栈；重启该应用后由 SI 自动清理。体检/「操作」结果里显示为
+  「沙箱叠层（同源多层，可忽略；重启应用后清理）」。
 - 排查沙箱问题以模块「操作」按钮/体检输出为准（含包名和跳过原因）；`status.json` 另提供
-  `last_sandbox`/`total_sandbox` 等计数（面板不单独展示）。其中
+  `last_sandbox`/`total_sandbox`/`sandbox_overlay` 等计数（面板不单独展示计数）。
   `sandbox_gone`/`sandbox_stale`/`sandbox_rollback`/`sandbox_skip` 会显示在「操作」按钮和
-  WebUI 主状态卡/banner（最近一轮 fix 报错时会标成“上次记录”）；`rollback`/`sandbox_stale`/
-  `sandbox_skip` 都表示需要重启应用，不能只靠反复修复。
+  WebUI 主状态卡/banner（最近一轮 fix 报错时会标成“上次记录”）；`sandbox_overlay` 只表示
+  同源叠层，功能正常时不按故障展示。`rollback`/`sandbox_stale`/`sandbox_skip` 都表示需要
+  重启应用，不能只靠反复修复。
 - **只有旧 boot 记录时不兜底**：某个包在 `.sandbox_seen` 里只剩别的 boot 的行、本 boot 一行
   都没有时，模块不拿它当重建资格；要等它下一次被识别为健康沙箱（K）并登记本 boot 的
   同 namespace + uid/starttime 证据后才恢复自愈。本 boot 有该包任意 namespace 的行时，仍允许

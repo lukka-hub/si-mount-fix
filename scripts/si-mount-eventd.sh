@@ -138,8 +138,8 @@ LAST_MODE_FILE=$DATA/.last_mode
 FIX_ERR_LOGGED=""
 PUB_KEY=""; PUB_AT=0
 CHURN=0; BLIND=0; BLIND_SINCE=0
-LAST_SANDBOX=0; SAND_GONE=0; SAND_STALE=0; SAND_ROLLBACK=0; SAND_SKIP=0; SAND_REPORT_LAST=""
-# 上一轮仍存在的沙箱事件签名（pkg|pid|uid|ns）：同一事件只记一次，事件消失即清。
+LAST_SANDBOX=0; SAND_GONE=0; SAND_STALE=0; SAND_ROLLBACK=0; SAND_SKIP=0; SAND_OVERLAY=0; SAND_REPORT_LAST=""
+# 上一轮仍存在的沙箱事件签名（kind|pkg|pid|uid|ns）：同一事件只记一次，事件消失即清。
 SAND_LOGGED=""
 LAST_FIX_MS=0
 DEFER_COUNT=0; FUSE_GRACE=180; FUSE_BACKOFF_MAX=30; FUSE_RETRY=60
@@ -209,7 +209,7 @@ _reason_base() {
 write_status() {
   tmp="$STATUS.$$.tmp"
   cat > "$tmp" <<EOF
-{"mode":"$MODE","reason":"$REASON","reason_text":"$(reason_label)","pid":$$,"since":$SINCE,"last_event":$LAST_EVENT,"last_check":$LAST_CHECK,"last_fix":$LAST_FIX,"last_fixed":$LAST_FIXED,"total_fixed":$TOTAL,"interval":$POLL_INTERVAL,"min_age":$MIN_AGE,"procs":$PROCS,"tracefs":"$TRACEFS","churn":$CHURN,"sandbox":$LAST_SANDBOX,"last_sandbox":$LAST_SANDBOX,"total_sandbox":$TOTAL_SANDBOX,"sandbox_gone":$SAND_GONE,"sandbox_stale":$SAND_STALE,"sandbox_rollback":$SAND_ROLLBACK,"sandbox_skip":$SAND_SKIP,"blind":$BLIND,"blind_since":$BLIND_SINCE,"version":"$VERSION","ts":$(now_s)}
+{"mode":"$MODE","reason":"$REASON","reason_text":"$(reason_label)","pid":$$,"since":$SINCE,"last_event":$LAST_EVENT,"last_check":$LAST_CHECK,"last_fix":$LAST_FIX,"last_fixed":$LAST_FIXED,"total_fixed":$TOTAL,"interval":$POLL_INTERVAL,"min_age":$MIN_AGE,"procs":$PROCS,"tracefs":"$TRACEFS","churn":$CHURN,"sandbox":$LAST_SANDBOX,"last_sandbox":$LAST_SANDBOX,"total_sandbox":$TOTAL_SANDBOX,"sandbox_gone":$SAND_GONE,"sandbox_stale":$SAND_STALE,"sandbox_rollback":$SAND_ROLLBACK,"sandbox_skip":$SAND_SKIP,"sandbox_overlay":$SAND_OVERLAY,"blind":$BLIND,"blind_since":$BLIND_SINCE,"version":"$VERSION","ts":$(now_s)}
 EOF
   mv -f "$tmp" "$STATUS" 2>/dev/null
   old=$(cat "$LAST_MODE_FILE" 2>/dev/null)
@@ -455,15 +455,17 @@ run_fix() {
     case "+$skip+" in *"+sandbox_stale"*) SAND_STALE=1 ;; *) SAND_STALE=0 ;; esac
     case "+$skip+" in *"+rollback"*) SAND_ROLLBACK=1 ;; *) SAND_ROLLBACK=0 ;; esac
     case "+$skip+" in *"+sandbox_skip"*) SAND_SKIP=1 ;; *) SAND_SKIP=0 ;; esac
+    case "+$skip+" in *"+sandbox_overlay"*) SAND_OVERLAY=1 ;; *) SAND_OVERLAY=0 ;; esac
     if [ "$sbx" -gt 0 ]; then
       TOTAL_SANDBOX=$((TOTAL_SANDBOX + sbx))
       echo "$TOTAL_SANDBOX" > "$DATA/.total_sandbox" 2>/dev/null
     fi
-    # 沙箱报告：gone/na 带 pid/uid/ns/reason；同一事件（包+pid+uid+ns）只记一条日志。
-    # 每个处理轮都用“本轮仍存在的 gone/na 事件”重建签名表：事件消失（应用自愈、
-    # 进程退出）就自动清签名，下次真丢会重新记；退避期内的 backoff 报告让事件继续存在，
-    # 所以不会重复刷。所有 gone 都会写 .repairs 退避并重试，日志统一写“下一轮重试”；
-    # 只有 na（isolated/无 storage，不写退避）写“跳过”。
+    # 沙箱报告：gone/na/stale/rollback/overlay/skip 都带身份字段（能带的尽量带）；
+    # 同一事件按 kind|pkg|pid|uid|ns 只记一条日志。每个处理轮都用“本轮仍存在的
+    # 持续状态事件”重建签名表：事件消失（应用自愈、进程退出）就自动清签名，
+    # 下次真出现会重新记；退避期内的 backoff 报告让事件继续存在，所以不会重复刷。
+    # gone 都会写 .repairs 退避并重试，日志统一写“下一轮重试”；na 写“跳过”；
+    # stale/rollback 需重启应用，overlay 属同源叠层（可忽略），skip 是安全拒绝。
     _srep=$(cat "$DATA/.sandbox_report" 2>/dev/null)
     if [ -z "$_srep" ]; then
       SAND_REPORT_LAST=""
@@ -474,7 +476,7 @@ run_fix() {
       # 否则 SAND_REPORT_LAST 永远是空，同一份报告会每轮重复记日志。
       while IFS=' ' read -r _skind _spkg _srest; do
         [ -n "$_spkg" ] || continue
-        _spid=""; _suid=""; _sns=""; _sreason=""; _siso=0
+        _spid=""; _suid=""; _sns=""; _sreason=""; _siso=0; _stn=""; _sdev=""; _sowner=""
         _srest2=$_srest
         while [ -n "$_srest2" ]; do
           _skv=${_srest2%% *}
@@ -488,6 +490,9 @@ run_fix() {
             ns=*)       _sns=${_skv#ns=} ;;
             reason=*)   _sreason=${_skv#reason=} ;;
             isolated=*) _siso=${_skv#isolated=} ;;
+            tn=*)       _stn=${_skv#tn=} ;;
+            dev=*)      _sdev=${_skv#dev=} ;;
+            owner=*)    _sowner=${_skv#owner=} ;;
           esac
         done
         case "$_siso" in 1) ;; *) _siso=0 ;; esac
@@ -495,38 +500,38 @@ run_fix() {
         _sns=$(printf '%s' "$_sns" | tr -d '[]')
         case "$_skind" in
           rebuilt) log "沙箱重建: $_spkg" ;;
-          gone|na)
-            _ssig="$_spkg|$_spid|$_suid|$_sns"
+          gone|na|stale|rollback|overlay|skip)
+            # 所有“持续状态”事件统一按 kind|pkg|pid|uid|ns 去重：报告里其它包的
+            # 行变化/清空不再重放同一事件；事件消失后签名自动清掉，下次真出现会
+            # 重新记一条（gone/na 原有语义不变，stale/rollback/overlay/skip 新增）。
+            _ssig="$_skind|$_spkg|$_spid|$_suid|$_sns"
             _snew="$_snew $_ssig"
             case " $SAND_LOGGED " in
               *" $_ssig "*) ;;
               *)
-                if [ "$_skind" = na ]; then
-                  log "沙箱跳过: $_spkg (pid=${_spid:-?} uid=${_suid:-?} ns=${_sns:-?} reason=${_sreason:-?} isolated=$_siso, 跳过)"
-                else
-                  log "沙箱丢失: $_spkg (pid=${_spid:-?} uid=${_suid:-?} ns=${_sns:-?} reason=${_sreason:-?} isolated=$_siso, 下一轮重试)"
-                fi
+                case "$_skind" in
+                  na)      log "沙箱跳过: $_spkg (pid=${_spid:-?} uid=${_suid:-?} ns=${_sns:-?} reason=${_sreason:-?} isolated=$_siso, 跳过)" ;;
+                  gone)    log "沙箱丢失: $_spkg (pid=${_spid:-?} uid=${_suid:-?} ns=${_sns:-?} reason=${_sreason:-?} isolated=$_siso, 下一轮重试)" ;;
+                  stale)
+                    _sxtra=""
+                    [ -n "$_sdev" ] && _sxtra="$_sxtra dev=$_sdev"
+                    [ -n "$_sowner" ] && _sxtra="$_sxtra owner=$_sowner"
+                    log "沙箱僵死: $_spkg (pid=${_spid:-?} uid=${_suid:-?} ns=${_sns:-?} reason=${_sreason:-?}$_sxtra)（需重启应用）"
+                    ;;
+                  rollback) log "沙箱回滚残留: $_spkg (pid=${_spid:-?} uid=${_suid:-?} ns=${_sns:-?} reason=${_sreason:-?})（需重启应用）" ;;
+                  overlay) log "沙箱叠层: $_spkg (pid=${_spid:-?} uid=${_suid:-?} ns=${_sns:-?} tn=${_stn:-?})（同源多层，功能正常；重启应用后清理）" ;;
+                  skip)    log "沙箱未重建: $_spkg（安全拒绝，需重启应用）" ;;
+                esac
                 ;;
             esac
             ;;
-          stale)   log "沙箱僵死: $_spkg（需重启应用）" ;;
-          skip)    log "沙箱未重建: $_spkg（安全拒绝，需重启应用）" ;;
         esac
       done <<EOF
 $_srep
 EOF
-      # 只保留本轮仍存在的事件签名（上限 100，长期运行不无限增长）。
-      _sn=0
-      for _sx in $_snew; do _sn=$((_sn + 1)); done
-      if [ "$_sn" -gt 100 ]; then
-        _keep=""; _si=0
-        for _sx in $_snew; do
-          _si=$((_si + 1))
-          [ "$_si" -le $((_sn - 100)) ] && continue
-          _keep="$_keep $_sx"
-        done
-        _snew=$_keep
-      fi
+      # 签名表每轮都由“本轮报告里仍存在的事件”重建，行数天然有界；
+      # 不能做“只保留最后 N 个”的截断——被截掉的旧签名会在下次报告变化时
+      # 被当成新事件重放（>100 个持续事件时实测会重复记日志）。
       SAND_LOGGED=$_snew
       SAND_REPORT_LAST=$_srep
     fi
