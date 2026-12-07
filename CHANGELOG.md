@@ -2,20 +2,28 @@
 
 ## v2.2.2（versionCode 2220）
 
-- 本版**包含未单独发版的 v2.2.1 变更**（兼容性 `main.dex` 更新、Android 17/HyperOS 4 DCIM 读取修复、WebUI 误报修复、层保护）；从 v2.2.0 升级等于跨两个小版本。
-- 修复 FUSE 存储重挂后沙箱重建失败的 bug（设备号解码回归：`0:300` 被误算成 `4096:44`，导致每 180 秒重试并反复提示“沙箱丢失”）。
-- 优化「沙箱僵死」提示：区分同源叠层（可忽略）/ 回滚残留 / 真僵死，并按事件去重，显著减少重复刷屏。
-- 自愈与体验优化：重挂后能自动重建的沙箱直接恢复；与 SI 并发挂载可自动和解；无法自愈的真僵死明确提示“重启应用”。
-- 兼容层 `main.dex` 相对 v2.2.1 **不变**（100,172 B / `55703d62…`，本版无需重新打补丁）；注意 **v2.2.1 已更新过 dex**（v2.2.0 的 99,840 B / `5e342a66…` → 100,172 B），旧 dex 会被识别为 `patched-legacy`（「旧版注入」）并按提示升级，逻辑与以往一致。版本/dex 对照见 [version-compat.md](docs/version-compat.md)。
+> 上一个公开发布版是 **v2.2.0**。v2.2.1 只是内部测试版、没有公开发布，因此从 v2.2.0 升级到
+> v2.2.2 会一次获得下面全部改进，**不需要安装任何中间版本**。
 
-## v2.2.1（versionCode 2210）
+### 修复
 
-- 修复 Android 17/HyperOS 4 上 SI 隔离应用读取 DCIM 被 provider guard 误杀：`q0.l` 支持 `ModulePackageConfig.g` 的 `ArraySet<Pair>` 两侧、路径大小写不敏感、拒绝空/`/`/`..`/绝对路径/`Android`/`Android/data|obb`；`r.d` 在 `pre==1` 时对 `/.thumbnails/` fd 做受控豁免，避免 `loadThumbnail` 仍被拒。
-- 修复 WebUI 红字误报：`list-apps` 普通允许目录按宿主 FUSE 0:211 比较，Android/data|obb 才按 sandbox f2fs 254:52；Android/media 按 FUSE。
-- 修复 `fix-si-mounts` 层保护：接受 f2fs sandbox；`target_action` / `repair_one` 按 target 类型校验 expected 层（普通目录/Android media=FUSE，Android data/obb=sandbox）。
-- 兼容性 `main.dex` 更新为 `100,172 B / 55703d620c3deab81122651289ce77730aebda9464a75d501df0069f044d108c`；仍是一份 dex 通配 Android 15/16/17。
-- 历史说明：v2.2.0 的 99,840 / 5e342a66 保留在下方，便于回滚识别。
+- 修复 FUSE 存储重挂后“沙箱重建失败”：设备号解码错误导致 bind 成功也校验失败、每 180 秒重试并反复提示“沙箱丢失”，只能重启应用才恢复；现在会自动重建。
+- 修复 Android 17 / HyperOS 4 上隔离应用读取相册/DCIM 被 provider guard 误杀（含缩略图 `/.thumbnails/` fd 场景）。
+- 修复面板/WebUI 红字误报：允许目录与沙箱目录的设备号比较逻辑错误，看起来像“全部没挂上”。
+- 修复 Android/data、Android/media 等混合挂载层的误判。
 
+### 体验优化
+
+- “沙箱僵死”提示更准、更安静：区分同源叠层（可忽略）/ 回滚残留 / 真僵死；同一事件按 `kind|pkg|pid|uid|ns` 去重，不再按进程数量刷屏。
+- 重建自愈：重挂后能自动重建的直接恢复；与 SI 并发挂载时自动和解；无法自愈的真僵死明确提示“重启应用”，不再反复重试写日志。
+- 兼容层 `main.dex` 更新为 `100,172 B / 55703d62…`（v2.2.0 是 99,840 B / `5e342a66…`），仍是一份 dex 通配 Android 15/16/17；已装旧 dex 会在面板显示「旧版注入」，点「升级到通用版」即可原地升级（原版备份保留）。
+
+### 升级说明
+
+- 从 v2.2.0 直接安装本版 zip；版本 `v2.2.2` / versionCode 2220。
+- 安装后重启手机生效；兼容性检测/升级逻辑与以往一致，详见 [version-compat.md](docs/version-compat.md)。
+
+*开发记录：内部测试版 v2.2.1 未公开发布，其改动已全部并入本版。*
 
 ## v2.2.0（versionCode 2200）
 
