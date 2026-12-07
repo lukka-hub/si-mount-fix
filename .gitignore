@@ -1,3 +1,15 @@
 si-mount-fix.zip
 *.log
 .DS_Store
+
+# v2.2.3 本地交付/测试产物（不随源码提交）
+dist/
+probe/build-fullprobe/
+probe/DCIMGrid-fullprobe.apk
+DCIMGrid-source.zip
+androguard.db
+tools/diag-audit/
+tools/si-diag-mt.sh
+tools/si-diag-mt.author-2064.sh
+tools/si-oneclick.sh
+tools/si-fullprobe-read.sh

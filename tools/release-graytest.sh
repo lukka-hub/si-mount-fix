@@ -1,8 +1,11 @@
 #!/bin/sh
-# 生成 v2.2.2 灰测交付物（在仓库根目录执行：sh tools/release-graytest.sh）
+# 生成当前版本灰测交付物（在仓库根目录执行：sh tools/release-graytest.sh）
 #
-# 产物（默认写到 /sdcard/Download/DSH-Go/si-mount-fix-v2.2.2/，同时在工作区 dist/v2.2.2/ 留一份）：
-#   si-mount-fix-v2.2.2.zip     构建产物（= si-mount-fix.zip 的副本）
+# 版本/versionCode 从 module.prop 读取，输出目录也按版本生成：
+#   /sdcard/Download/DSH-Go/si-mount-fix-<version>/ + 工作区 dist/<version>/
+#
+# 产物：
+#   si-mount-fix-<version>.zip     构建产物（= si-mount-fix.zip 的副本）
 #   gray-test.sh                设备侧灰测脚本（tools/gray-test.sh）
 #   gray-test-manifest.txt      版本/哈希清单（脚本用它核对安装内容）
 #   README-GRAY-TEST.md         灰测说明（docs/gray-test.md）
@@ -10,22 +13,21 @@
 # 环境：
 #   SKIP_BUILD=1   不重新构建，直接用已有的 si-mount-fix.zip
 #   OUTDIR=...     覆盖设备侧输出目录
-#   WORKDIR=...    覆盖工作区留档目录（默认 dist/v2.2.2）
+#   WORKDIR=...    覆盖工作区留档目录（默认 dist/<version>）
 set -eu
 case "$0" in */*) D=${0%/*};; *) D=.;; esac
 cd "$D/.." || exit 1
 
 ZIP=si-mount-fix.zip
-OUTDIR=${OUTDIR:-/sdcard/Download/DSH-Go/si-mount-fix-v2.2.2}
-WORKDIR=${WORKDIR:-dist/v2.2.2}
-V=$(sed -n 's/^version=//p' module.prop | head -1)      # v2.2.2
-VC=$(sed -n 's/^versionCode=//p' module.prop | head -1) # 2220
+V=$(sed -n 's/^version=//p' module.prop | head -1)      # 形如 v2.2.3
+VC=$(sed -n 's/^versionCode=//p' module.prop | head -1) # 形如 2230
+[ -n "$V" ] && [ -n "$VC" ] || { echo "release: module.prop 缺少 version/versionCode" >&2; exit 1; }
+OUTDIR=${OUTDIR:-/sdcard/Download/DSH-Go/si-mount-fix-$V}
+WORKDIR=${WORKDIR:-dist/$V}
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'release: %s\n' "$*" >&2; exit 1; }
 
-[ "$V" = "v2.2.2" ] || die "module.prop 版本应为 v2.2.2（当前 $V）"
-[ "$VC" = "2220" ] || die "module.prop versionCode 应为 2220（当前 $VC）"
 
 # ---------- 1) 构建（或复用） ----------
 if [ "${SKIP_BUILD:-0}" = 1 ]; then
@@ -67,20 +69,15 @@ cp -f "$ZIP" "$TMPD/si-mount-fix-$V.zip"
 cp -f tools/gray-test.sh "$TMPD/gray-test.sh"
 cp -f docs/gray-test.md "$TMPD/README-GRAY-TEST.md"
 chmod 755 "$TMPD/gray-test.sh"
-# 交付说明（可选）：docs/delivery-notes.md 存在时一并交付并计入 SHA256SUMS。
-NOTES_LINE=""
-if [ -f docs/delivery-notes.md ]; then
-  cp -f docs/delivery-notes.md "$TMPD/DELIVERY-NOTES.md"
-  NOTES_LINE="$(sha docs/delivery-notes.md)  DELIVERY-NOTES.md"
-fi
+# 交付说明/诊断脚本/更新日志：存在时一并交付并计入 SHA256SUMS。
+if [ -f docs/delivery-notes.md ]; then cp -f docs/delivery-notes.md "$TMPD/DELIVERY-NOTES.md"; fi
+if [ -f tools/si-diag.sh ]; then cp -f tools/si-diag.sh "$TMPD/si-diag.sh"; chmod 755 "$TMPD/si-diag.sh"; fi
+if [ -f CHANGELOG.md ]; then cp -f CHANGELOG.md "$TMPD/CHANGELOG.md"; fi
 # 脚本与说明里的调用路径按交付目录写；清单文件名固定。
 # SHA256SUMS 只列“本交付目录内真实存在的文件”，保证用户在目录里
 # `sha256sum -c SHA256SUMS` 全 OK；安装后模块内文件的哈希见 gray-test-manifest.txt。
-{
-  echo "$ZIP_SHA  si-mount-fix-$V.zip"
-  echo "$GRAY_SHA  gray-test.sh"
-  if [ -n "$NOTES_LINE" ]; then echo "$NOTES_LINE"; fi
-} > "$TMPD/SHA256SUMS"
+# SHA256SUMS 覆盖交付目录内除自身外的全部文件，保证 `sha256sum -c` 全 OK。
+( cd "$TMPD" && for f in *; do [ "$f" = SHA256SUMS ] && continue; printf '%s  %s\n' "$(sha "$f")" "$f"; done ) > "$TMPD/SHA256SUMS"
 
 # ---------- 4) 交付 ----------
 for d in "$WORKDIR" "$OUTDIR"; do

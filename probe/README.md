@@ -1,3 +1,5 @@
+> 本文件描述旧的最小探针（DCIMGrid.apk）。满探针 1.1-fullprobe 见 [README-fullprobe.md](README-fullprobe.md)。
+
 # DCIMGrid 最小探针
 
 用于实地验证 SI 兼容性 `main.dex` 的读写拦截。

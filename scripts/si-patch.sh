@@ -4,7 +4,7 @@
 # 只替换 zygisk-storage-isolation 模块的 main.dex：
 #   /data/adb/modules/zygisk-storage-isolation/main.dex
 #   原版 90,740 B / sha256 a407674bba778267bac3d50bbdf528fa72fc219f46ef0463ad91bc58a56e82b9
-#   通用 100,172 B / sha256 55703d620c3deab81122651289ce77730aebda9464a75d501df0069f044d108c
+#   通用 101,308 B / sha256 791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1
 #   历史 v2.1 92,856 B / 2f3ca326...；中间版 99,804 B / f7ffc4b5...
 #   旧版 88,336 B / sha256 5413a01b6c49f360f3851af60be8820fcb8a4595d0c15697fcebac88b6d73891
 # 通用 main.dex 自包含、不联网，按系统能力探测；A15/A16/A17 使用同一 dex。
@@ -36,16 +36,18 @@ export LC_ALL
 
 ORIGINAL_SHA=a407674bba778267bac3d50bbdf528fa72fc219f46ef0463ad91bc58a56e82b9
 ORIGINAL_SIZE=90740
-PATCH_SHA=55703d620c3deab81122651289ce77730aebda9464a75d501df0069f044d108c
-PATCH_SIZE=100172
+PATCH_SHA=791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1
+PATCH_SIZE=101308
 # 历史兼容补丁：上一通用版、中间版。可识别、可升级。
 PREV_PATCH_SHA_21=2f3ca3263225d2577ab132e16dcc7273a61a80feea232b2f32e0100f6b3c8a22
 PREV_PATCH_SIZE_21=92856
 PREV_PATCH_SHA_MID=f7ffc4b53386a48ab48f8356569d27d88c8b41022389e180eb4a1e789fbf8258
 PREV_PATCH_SIZE_MID=99804
-# 上一正式版通用 dex：必须识别为 patched-legacy，可原地升级。
+# 上一正式版通用 dex 链：必须识别为 patched-legacy，可原地升级。
 PREV_PATCH_SHA_V22=5e342a662f9e553ee7ce4dd666cac3de46b2cb08f86d25d0f768e7df7e8d4b51
 PREV_PATCH_SIZE_V22=99840
+PREV_PATCH_SHA_V222=55703d620c3deab81122651289ce77730aebda9464a75d501df0069f044d108c
+PREV_PATCH_SIZE_V222=100172
 # 旧版自建补丁：可识别、可升级到通用版、可在有原版备份时恢复。
 LEGACY_PATCH_SHA=5413a01b6c49f360f3851af60be8820fcb8a4595d0c15697fcebac88b6d73891
 LEGACY_PATCH_SIZE=88336
@@ -312,6 +314,11 @@ collect_state() {
     STATE=patched-legacy
     LEGACY=1
   elif [ "$SHA" = "$PREV_PATCH_SHA_V22" ] && [ "$SIZE" = "$PREV_PATCH_SIZE_V22" ]; then
+    STATE=patched-legacy
+    LEGACY=1
+    LEGACY_PATCH_SHA=$SHA
+    LEGACY_PATCH_SIZE=$SIZE
+  elif [ "$SHA" = "$PREV_PATCH_SHA_V222" ] && [ "$SIZE" = "$PREV_PATCH_SIZE_V222" ]; then
     STATE=patched-legacy
     LEGACY=1
     LEGACY_PATCH_SHA=$SHA

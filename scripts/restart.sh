@@ -26,9 +26,12 @@ fi
 [ "$dp_ok" = 1 ] || pkill -9 -f '^sh .*/si-mount-eventd\.sh' 2>/dev/null
 rm -rf "$DATA/.daemon.lock" 2>/dev/null   # .si-fix.lock 留着，新进程会按 pid 判活接管
 sleep 1
+# S1 补充：restart 拉起 supervisor 的 stderr 也追加进 daemon.log，便于诊断。
+LOGF=$DATA/daemon.log
+if ! : >> "$LOGF" 2>/dev/null; then LOGF=/dev/null; fi
 if command -v setsid >/dev/null 2>&1; then
-  setsid sh "$D/supervisor.sh" >/dev/null 2>&1 &
+  setsid sh "$D/supervisor.sh" >>"$LOGF" 2>&1 </dev/null &
 else
-  nohup sh "$D/supervisor.sh" >/dev/null 2>&1 &
+  nohup sh "$D/supervisor.sh" >>"$LOGF" 2>&1 </dev/null &
 fi
 echo "restarted"

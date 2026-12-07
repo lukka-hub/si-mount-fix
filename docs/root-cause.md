@@ -303,7 +303,7 @@ key 含 FUSE 设备号、boot 和 namespace，任一变化立即失效，`RESULT
 - **已验证（模拟器/构建）**：115 个类；baksmali→assemble 往返 byte-identical；
   禁止直接引用 `PackageInfoList`/`android.os.Service`/`ServiceWithMetadata` 的扫描为 0；
   A15/A17 模拟器 `dex2oat` 0 个 verification error、115/115 类加载，harness 58/58；
-  构建可复现 100,172 B / `55703d62…`。
+  构建可复现 101,308 B / `791d8433…`。
 - **未验证**：A16、A15 QPR1/QPR2 无真镜像，相关 Service union 只有 AOSP 静态核对 +
   harness 桩；通用 dex 没有真机 E2E，真实 `IPackageManager`/PMS、真实
   MediaProvider/DownloadProvider、`applyBatch` 的真实 `onTransact`、`q0.b` 跨 uid
@@ -331,7 +331,7 @@ key 含 FUSE 设备号、boot 和 namespace，任一变化立即失效，`RESULT
 
 ```sh
 sha256sum assets/main.dex
-# 55703d620c3deab81122651289ce77730aebda9464a75d501df0069f044d108c
+# 791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1
 java -cp "<smali 依赖>" org.jf.baksmali.Main disassemble -o /tmp/si-main assets/main.dex
 dexdump -d assets/main.dex | grep -n -E 'a1;|u0;|q0;|r;|v;|x3;'
 ```

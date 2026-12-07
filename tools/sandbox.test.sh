@@ -67,8 +67,8 @@
 #  71) RS TN=3 同源叠层（3 层都是本包 dev/root）→ sandbox_overlay + overlay 报告 tn=3
 #  72) RS TN=3 中间一层他源 → rollback + reason=overlay tn=3（不是 stale）
 #  73) RS 同源叠层 dry-run：RESULT 报 sandbox_overlay，但不写报告/.repairs/.fuse_dev
-#  74) RB n>1 撤不干净（umount 失败）→ rollback + reason=overlay tn=2，不写 stale/failed
-#  75) RB 撤到 n==1 但不是本包沙箱 → rollback + reason=stack tn=1（不出现 overlay tn=1）
+#  74) RB n>1 撤不干净（umount 失败）→ rollback + reason=overlay tn=2，写 failed 进 180s 退避
+#  75) RB 撤到 n==1 但不是本包沙箱 → rollback + reason=stack tn=1（不出现 overlay tn=1；写 failed 退避）
 #  76) RS 防御分支 rsn==0：SB 行在 /storage/emulated/1、无 /storage/emulated/0
 #      栈 → stale + reason=no-root（不可达时在注释中写明结论）
 #      喂 1048620，验证 v2.2.2 解码后校验通过、重建成功；再把解码改回旧算法应 FAIL
@@ -824,9 +824,19 @@ grep -qE '^stale ' "$D28/.sandbox_report" 2>/dev/null \
   && bad "回滚未卸干净仍写成 stale（日志会喊“沙箱僵死”）：$(cat "$D28/.sandbox_report" 2>/dev/null)" \
   || ok "回滚未卸干净不再写成 stale"
 has "$r" 'broken=1' && ok "回滚残留计 broken（return 6）" || bad "回滚残留没有计 broken：$r"
-grep -q ' failed' "$D28/.repairs" 2>/dev/null \
-  && bad "回滚残留写了 .repairs failed（会每 180s 无效重试）：$(cat "$D28/.repairs" 2>/dev/null)" \
-  || ok "回滚残留不写 .repairs failed（不每 180s 无效重试）"
+grep -qE '^[0-9]+\.[0-9]+ com\.victim /@sandbox failed ctx=0:50@testboot@mnt:\[4026532001\] mono=[0-9]+ reason=rollback$' \
+  "$D28/.repairs" 2>/dev/null \
+  && ok "回滚残留写 .repairs failed（reason=rollback，进 180s 退避）" \
+  || bad "回滚残留没有写 failed 退避：$(cat "$D28/.repairs" 2>/dev/null)"
+nrep=$(wc -l < "$D28/.repairs" 2>/dev/null)
+out=$(run_fix "$D28" 0); r=$(result "$out")
+[ ! -s "$T/mount.log" ] && [ ! -s "$T/umount.log" ] \
+  && ok "回滚残留下一轮不再 bind/umount（不会重复挂/卸）" \
+  || bad "回滚残留下一轮仍 bind/umount：$(cat "$T/mount.log" "$T/umount.log" 2>/dev/null)"
+nrep2=$(wc -l < "$D28/.repairs" 2>/dev/null)
+[ "${nrep2:-0}" = "${nrep:-0}" ] \
+  && ok "回滚残留下一轮不重复写 failed（$nrep2 行保持不变）" \
+  || bad "回滚残留下一轮重复写 failed（$nrep → $nrep2）：$(cat "$D28/.repairs" 2>/dev/null)"
 
 # ---------- 29) 普通 FUSE 根先卸后 bind 失败：挂回原根 ----------
 D29=$T/data29; seed_seen "$D29" || exit 1
@@ -1841,9 +1851,10 @@ grep -qE '^rollback com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] reason=
   "$D74/.sandbox_report" 2>/dev/null \
   && ok "RB n>1 报告 kind=rollback reason=overlay tn=2" \
   || bad "RB n>1 报告不对：$(cat "$D74/.sandbox_report" 2>/dev/null)"
-grep -q ' failed' "$D74/.repairs" 2>/dev/null \
-  && bad "RB n>1 写了 .repairs failed：$(cat "$D74/.repairs" 2>/dev/null)" \
-  || ok "RB n>1 不写 .repairs failed（不触发退避重试）"
+grep -qE '^[0-9]+\.[0-9]+ com\.victim /@sandbox failed ctx=0:50@testboot@mnt:\[4026532001\] mono=[0-9]+ reason=overlay$' \
+  "$D74/.repairs" 2>/dev/null \
+  && ok "RB n>1 写 .repairs failed（reason=overlay，进 180s 退避）" \
+  || bad "RB n>1 没有写 failed 退避：$(cat "$D74/.repairs" 2>/dev/null)"
 n=$(awk '$5 == "/storage/emulated/0" { n++ } END { print n + 0 }' "$MI" 2>/dev/null)
 [ "$n" = 2 ] && ok "RB n>1 撤不干净保留现状（target 仍 2 层，$n）" || bad "RB n>1 后 target 层数不对：$n"
 top=$(awk '$5 == "/storage/emulated/0" { r = $4 } END { print r }' "$MI" 2>/dev/null)
@@ -1870,9 +1881,10 @@ grep -qE '^rollback com\.victim pid=123 uid=[0-9]+ ns=mnt:\[4026532001\] reason=
 grep -q 'reason=overlay tn=1' "$D75/.sandbox_report" 2>/dev/null \
   && bad "出现矛盾的 reason=overlay tn=1：$(cat "$D75/.sandbox_report" 2>/dev/null)" \
   || ok "没有 reason=overlay tn=1 矛盾组合"
-grep -q ' failed' "$D75/.repairs" 2>/dev/null \
-  && bad "RB 撤层后非本包写了 .repairs failed：$(cat "$D75/.repairs" 2>/dev/null)" \
-  || ok "RB 撤层后非本包不写 .repairs failed"
+grep -qE '^[0-9]+\.[0-9]+ com\.victim /@sandbox failed ctx=0:50@testboot@mnt:\[4026532001\] mono=[0-9]+ reason=stack$' \
+  "$D75/.repairs" 2>/dev/null \
+  && ok "RB 撤层后非本包写 .repairs failed（reason=stack，进 180s 退避）" \
+  || bad "RB 撤层后非本包没有写 failed 退避：$(cat "$D75/.repairs" 2>/dev/null)"
 n=$(awk '$5 == "/storage/emulated/0" { n++ } END { print n + 0 }' "$MI" 2>/dev/null)
 [ "$n" = 1 ] && ok "RB 撤层后目标保留 1 层（$n）" || bad "RB 撤层后目标层数不对：$n"
 top=$(awk '$5 == "/storage/emulated/0" { r = $4 } END { print r }' "$MI" 2>/dev/null)

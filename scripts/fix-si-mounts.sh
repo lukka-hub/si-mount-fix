@@ -18,6 +18,13 @@ for a in "$@"; do
   esac
 done
 say() { [ "$QUIET" = 1 ] || echo "$@"; }
+# 环境类异常（设备号不可解/时间预算）直接记进 daemon.log：daemon 以 -q 调用 fix，
+# say 会被静默；不新增 RESULT skipped token，是因为 action/WebUI 的 SKIP_LABEL 契约
+# （tools/result.test.sh）要求每个 token 都有标签，而这两个 UI 文件不在本修复范围。
+diag_log() {
+  [ "$DRY" = 1 ] && return 0
+  printf '[%s] fix: %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$RC/daemon.log" 2>/dev/null
+}
 # 配置解析器与脚本同目录；缺失时 fail-closed（error=config），不退回旧正则。
 case "$0" in */*) FIXDIR=${0%/*} ;; *) FIXDIR=. ;; esac
 PARSER=$FIXDIR/si-config.awk
@@ -122,6 +129,14 @@ ISO_UID_MIN=90000
 ISO_UID_MAX=99999
 # 修复失败后的每包退避：120~300s 区间内取 180s；dev/boot/ns 变化会立即失效。
 SB_BACKOFF=180
+# 单轮修复时间预算（秒）：从扫描结束开始计时，到限后只在“未开始动手”的安全点
+# 跳过剩余目标，避免 nsenter/mount 的 2~3s 超时叠加到外层 timeout 30，被 SIGTERM
+# 杀在 bind/umount 中间；剩余目标由 RESULT retry=60 让 daemon 补扫。
+FIX_BUDGET=20
+FIX_T0=0
+BUDGET_HIT=0
+BUDGET_LOGGED=0
+DEVUNK_LOGGED=0
 CACHE=$RC/.conf.cache
 CACHE_USE=$CACHE
 SRC=$RC/.si-conf.$$
@@ -907,6 +922,9 @@ if [ "$arc" -ne 0 ]; then
   exit 4
 fi
 
+# 修复时间预算从扫描结束开始计：配置解析/ps 整表扫描不占用修复窗口。
+set_mono
+FIX_T0=$MONO
 checked=0; broken=0; fixed=0; young=0; churn=0; retry_in=0
 FUSEDEV=""
 SAND_REBUILT=0
@@ -978,6 +996,22 @@ backoff_note() {   # 收拢本轮最短的退避剩余，放进 RESULT retry=
   if [ "$BOFF_IN" -eq 0 ] || [ "$1" -lt "$BOFF_IN" ]; then BOFF_IN=$1; fi
 }
 
+# 单轮时间预算：只在“还没开始 umount/bind”的入口检查，保证不会把目标停在半挂载状态。
+budget_over() {
+  [ "$FIX_T0" -gt 0 ] 2>/dev/null || return 1
+  set_mono
+  [ "$MONO" -gt 0 ] 2>/dev/null || return 1
+  [ "$MONO" -ge $((FIX_T0 + FIX_BUDGET)) ] 2>/dev/null
+}
+budget_skip() {   # $1=目标名
+  BUDGET_HIT=1
+  if [ "$BUDGET_LOGGED" = 0 ]; then
+    BUDGET_LOGGED=1
+    say "  本轮修复时间预算 ${FIX_BUDGET}s 已用尽，剩余目标下轮再修（$1）"
+    diag_log "修复时间预算 ${FIX_BUDGET}s 用尽：跳过剩余目标（$1），retry=60 后补扫"
+  fi
+}
+
 churn_del() {   # pkg target
   [ -s "$CH" ] || return 0
   awk -F'|' -v p="$1" -v t="$2" '!($1 == p && $2 == t)' "$CH" > "$CH.tmp.$$" 2>/dev/null \
@@ -991,6 +1025,18 @@ churn_put() {   # pkg target state until
 repair_one() {   # $1=target $2=action $3=expected dev
   rt=$1; ra=$2; _exp=${3:-}
   [ -n "$_exp" ] || _exp=$(dev_of_path "$SRC_ROOT/0/$rt")
+  # 设备号不可解（stat 失败/SELinux/namespace 不对）时必须在 umount/bind 之前
+  # fail-closed：不动挂载、不写 failed 退避（这是环境问题，180s 重试不会变好）。
+  case "$_exp" in
+    ''|'?')
+      say "  跳过 $rt（设备号不可解，不动挂载：查 namespace/SELinux/stat）"
+      if [ "$DEVUNK_LOGGED" = 0 ]; then
+        DEVUNK_LOGGED=1
+        diag_log "设备号不可解（dev_unknown）：跳过目标（$rt），不动挂载；查 namespace/SELinux/stat"
+      fi
+      return 0 ;;
+  esac
+  if budget_over; then budget_skip "$rt"; return 0; fi
   tgt=$mp/$rt
   src=$SRC_ROOT/0/$rt
   mi=$PROC/$pid/mountinfo
@@ -1315,6 +1361,22 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
     return 2
   fi
 
+  # 2b) 设备号不可解（SELinux/stat 失败/namespace 不对）时，必须在卸普通根和 bind
+  #     之前 fail-closed；否则会先 bind 再回滚，甚至留下半挂载。属环境问题，不写
+  #     .repairs failed（180s 重试不会变好），只报 sandbox_skip 并在报告里带原因。
+  _rb_exp=$(dev_of_path "$rb_src")
+  case "$_rb_exp" in
+    ''|'?')
+      say "  跳过沙箱 $rb_pkg（设备号不可解 dev_unknown，不动挂载：查 namespace/SELinux/stat）"
+      if [ "$DEVUNK_LOGGED" = 0 ]; then
+        DEVUNK_LOGGED=1
+        diag_log "设备号不可解（dev_unknown）：跳过沙箱（$rb_pkg），不动挂载；查 namespace/SELinux/stat"
+      fi
+      sand_report skip "$rb_pkg" "pid=$rb_pid uid=$rb_uid ns=$rb_ns reason=dev_unknown"
+      return 3 ;;
+  esac
+  if budget_over; then budget_skip "$SAND_KEY"; return 2; fi
+
   # 3) 目标必须存在，且当前不是沙箱；普通 FUSE 根可先卸掉再 bind。
   if ! timeout 2 nsenter -t "$rb_pid" -m -- test -d "$rb_tgt" </dev/null 2>/dev/null; then
     say "  跳过沙箱 $rb_pkg（目标不存在）"
@@ -1391,11 +1453,14 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
       fi
       skipped="$skipped rollback"
       sand_report rollback "$rb_pkg" "pid=$rb_pid uid=$rb_uid ns=$rb_ns reason=$_rb_reason tn=$rb_n"
+      # S4：return 6 也要写 failed 并进入 180s 退避，否则下一轮会立刻再次 bind/umount。
+      rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns" "$_rb_reason"
       return 6
     fi
   fi
   rb_ok=0
-  _rb_exp=$(dev_of_path "$rb_src")
+  # _rb_exp 已在 bind 之前算好并做过 fail-closed，这里不再重新 stat（避免 bind 后
+  # 才发现设备号不可解而回滚）。
   sandbox_src_match "$rb_s" "$rb_id" || rb_ok=1
   [ "$rb_dev" = "$_rb_exp" ] || rb_ok=1
   [ "$rb_n" = "1" ] || rb_ok=1
@@ -1410,6 +1475,7 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
     esac
     if [ "$rb_report" = stale ]; then
       sand_report rollback "$rb_pkg" "pid=$rb_pid uid=$rb_uid ns=$rb_ns reason=rollback"
+      rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns" rollback
       return 6
     fi
     rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns" bindfail
@@ -1428,6 +1494,7 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
     esac
     if [ "$rb_report" = stale ]; then
       sand_report rollback "$rb_pkg" "pid=$rb_pid uid=$rb_uid ns=$rb_ns reason=unreadable"
+      rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns" unreadable
       return 6
     fi
     rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns" unreadable
@@ -1504,6 +1571,7 @@ rebuild_sandbox() {   # pid uid pkg ns [has_storage]
       fi
       if [ "$rb_report" = stale ]; then
         sand_report rollback "$rb_pkg" "pid=$rb_pid uid=$rb_uid ns=$rb_ns reason=shared"
+        rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns" shared
         return 6
       fi
       rep_add_pkg "$rb_pkg" "$SAND_KEY" failed "$rb_ns" shared
@@ -1732,6 +1800,9 @@ done < "$OUTF"
 say "----"
 say "检查 $checked 个已隔离进程，$broken 个需修复，补/重挂 $fixed 条（young=$young）"
 
+# 预算提前结束时让 daemon 60 秒后补扫剩余目标，而不是等 300 秒健康检查。
+case "$retry_in" in ''|*[!0-9]*) retry_in=0 ;; esac
+if [ "$BUDGET_HIT" = 1 ] && [ "$retry_in" -eq 0 ]; then retry_in=60; fi
 tags=""
 for t in $skipped; do
   case " +$tags+" in *"+$t+"*) ;; *) if [ -z "$tags" ]; then tags=$t; else tags="$tags+$t"; fi ;; esac

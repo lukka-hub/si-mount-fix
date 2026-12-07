@@ -1,34 +1,132 @@
 #!/usr/bin/env bash
+# Build the DCIMGrid full-probe APK from probe/src.
+# Keeps the original DCIMGrid.apk untouched; output is DCIMGrid-fullprobe.apk.
 set -euo pipefail
+
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 SDK="${ANDROID_SDK_ROOT:-/opt/android-sdk}"
 BT="$SDK/build-tools/35.0.0"
-AJ="$SDK/platforms/android-35/android.jar"
+PLATFORM="$SDK/platforms/android-35"
+AJ="$PLATFORM/android.jar"
 LINK_JAR="${LINK_JAR:-$SDK/platforms/android-30/android.jar}"
 AAPT2="${AAPT2:-/usr/bin/aapt2}"
 ZIPALIGN="${ZIPALIGN:-/usr/bin/zipalign}"
-D8="$BT/d8"
-APKSIGNER="$BT/apksigner"
-OUT="$ROOT/build"
-APK="$ROOT/DCIMGrid.apk"
-KS="${KEYSTORE:-$HOME/.android/debug.keystore}"
-rm -rf "$OUT"; mkdir -p "$OUT/classes" "$OUT/dex"
-"$AAPT2" link -o "$OUT/base.apk" -I "$LINK_JAR" --manifest "$ROOT/AndroidManifest.xml" --min-sdk-version 29 --target-sdk-version 35 --version-code 1 --version-name 1.0
-javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJ" -classpath "$AJ" -d "$OUT/classes" $(find "$ROOT/src" -name '*.java' | sort)
-"$D8" --lib "$AJ" --min-api 29 --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
+D8="${D8:-$BT/d8}"
+APKSIGNER="${APKSIGNER:-$BT/apksigner}"
+
+KEYSTORE="${KEYSTORE:-/root/workspace/si-probe-app/debug.keystore}"
+KS_PASS="${KS_PASS:-android}"
+KEY_PASS="${KEY_PASS:-android}"
+KS_ALIAS="${KS_ALIAS:-androiddebugkey}"
+EXPECT_SHA256="${EXPECT_SHA256:-14:26:36:32:5C:5B:D2:8D:02:42:2E:7B:83:AC:17:B8:3F:D3:A4:4D:27:CB:0A:04:BA:27:AC:20:AE:D5:9A:ED}"
+
+VERSION_CODE=3
+VERSION_NAME="1.2-fullprobe"
+OUT="$ROOT/build-fullprobe"
+APK="$ROOT/DCIMGrid-fullprobe.apk"
+
+for f in "$AAPT2" "$ZIPALIGN" "$D8" "$APKSIGNER" "$AJ" "$KEYSTORE"; do
+    if [ ! -e "$f" ]; then
+        echo "missing: $f" >&2
+        exit 1
+    fi
+done
+
+rm -rf "$OUT"
+rm -f "$APK" "$APK.idsig"
+mkdir -p "$OUT/classes" "$OUT/dex"
+
+echo "== aapt2 link"
+"$AAPT2" link \
+    -o "$OUT/base.apk" \
+    -I "$LINK_JAR" \
+    --manifest "$ROOT/AndroidManifest.xml" \
+    --min-sdk-version 29 \
+    --target-sdk-version 35 \
+    --version-code "$VERSION_CODE" \
+    --version-name "$VERSION_NAME"
+
+echo "== javac"
+# shellcheck disable=SC2046
+javac -encoding UTF-8 -source 8 -target 8 -Xlint:-options \
+    -bootclasspath "$AJ" -classpath "$AJ" \
+    -d "$OUT/classes" \
+    $(find "$ROOT/src" -name '*.java' | sort)
+
+echo "== d8"
+# shellcheck disable=SC2046
+"$D8" --lib "$AJ" --min-api 29 --output "$OUT/dex" \
+    $(find "$OUT/classes" -name '*.class' | sort)
+
+echo "== package dex"
 cp "$OUT/base.apk" "$OUT/withdex.apk"
 python3 - "$OUT/withdex.apk" "$OUT/dex/classes.dex" <<'PY'
-import sys, zipfile, os
+import os
+import sys
+import zipfile
+
 apk, dex = sys.argv[1], sys.argv[2]
 tmp = apk + ".tmp"
 with zipfile.ZipFile(apk) as zin, zipfile.ZipFile(tmp, "w") as zout:
     for item in zin.infolist():
-        if item.filename == "classes.dex": continue
+        if item.filename == "classes.dex":
+            continue
         zout.writestr(item, zin.read(item.filename))
     zout.write(dex, "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
 os.replace(tmp, apk)
 PY
+
+echo "== zipalign"
 "$ZIPALIGN" -f 4 "$OUT/withdex.apk" "$OUT/aligned.apk"
-"$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$APK" "$OUT/aligned.apk"
-"$APKSIGNER" verify "$APK"
-ls -l "$APK"; sha256sum "$APK"
+
+echo "== apksigner"
+"$APKSIGNER" sign \
+    --ks "$KEYSTORE" \
+    --ks-key-alias "$KS_ALIAS" \
+    --ks-pass "pass:$KS_PASS" \
+    --key-pass "pass:$KEY_PASS" \
+    --v4-signing-enabled false \
+    --out "$APK" \
+    "$OUT/aligned.apk"
+
+echo "== verify"
+"$APKSIGNER" verify --print-certs "$APK" | tee "$OUT/apksigner-verify.txt"
+
+NEW_FP="$("$APKSIGNER" verify --print-certs "$APK" \
+    | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 \
+    | tr 'A-F' 'a-f')"
+EXPECT_NORM="$(printf '%s' "$EXPECT_SHA256" | tr -d ':' | tr 'A-F' 'a-f')"
+if [ -z "$NEW_FP" ] || [ "$NEW_FP" != "$EXPECT_NORM" ]; then
+    echo "SHA256 mismatch: got '$NEW_FP' expected '$EXPECT_NORM'" >&2
+    exit 1
+fi
+echo "SHA256 OK: $NEW_FP"
+
+if [ -f "$ROOT/DCIMGrid.apk" ]; then
+    ORIG_FP="$("$APKSIGNER" verify --print-certs "$ROOT/DCIMGrid.apk" \
+        | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 \
+        | tr 'A-F' 'a-f')"
+    if [ "$ORIG_FP" != "$NEW_FP" ]; then
+        echo "signature differs from original DCIMGrid.apk: $ORIG_FP != $NEW_FP" >&2
+        exit 1
+    fi
+    echo "signature matches original DCIMGrid.apk"
+fi
+
+"$AAPT2" dump badging "$APK" | tee "$OUT/badging.txt" | head -5
+if ! grep -q "package: name='dev.si.dcimgrid'" "$OUT/badging.txt"; then
+    echo "badging: package mismatch" >&2
+    exit 1
+fi
+if ! grep -q "versionCode='3'" "$OUT/badging.txt"; then
+    echo "badging: versionCode mismatch" >&2
+    exit 1
+fi
+if ! grep -q "versionName='1.2-fullprobe'" "$OUT/badging.txt"; then
+    echo "badging: versionName mismatch" >&2
+    exit 1
+fi
+"$AAPT2" dump permissions "$APK" | tee "$OUT/permissions.txt"
+
+sha256sum "$APK" | tee "$OUT/sha256.txt"
+ls -l "$APK"

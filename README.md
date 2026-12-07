@@ -92,7 +92,7 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
 - 状态：`status.json`（含五类沙箱状态；同源叠层 `sandbox_overlay` 不算故障）、模块列表描述、WebUI 面板、模块「操作」按钮文本报告。
 - 日志：`daemon.log`，超过 256 KB 轮转为 `daemon.log.1`；`.repairs` 每轮最多 200 行，启动/裁剪时清理 1 小时前的记录。
 - WebUI：状态、配置、体检、立即修复、重启守护、应用与可访问目录比对、最近 40 行日志、桥接诊断。
-- 兼容性检测：A15/A16/A17 使用同一份 `main.dex`（100,172 B / `55703d62…`），运行时按系统能力探测，
+- 兼容性检测：A15/A16/A17 使用同一份 `main.dex`（101,308 B / `791d8433…`），运行时按系统能力探测，
   用户确认后替换 `zygisk-storage-isolation` 的 `main.dex`；自动备份、校验并支持恢复，不动 SI 配置。
 - 无桥接时仍可看：守护进程写 `webroot/snapshot.js`，任何 WebView 打开面板都能显示只读快照。
 - 不联网，不写 `configuration.json`，不修改 SI 的隔离记录；卸载时清理守护、kprobe、trace 实例和数据目录
@@ -115,16 +115,16 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
 版本号却已经是新模块的——这属于正常现象。
 
 **补丁状态**：兼容性检测只处理 `zygisk-storage-isolation/main.dex`。如果检测到旧版 `main.dex`（88,336 B / `5413a01b…`、v2.1 92,856 B / `2f3ca326…`、v2.2.0 99,840 B / `5e342a66…`、
-中间版 99,804 B / `f7ffc4b5…`），卡片显示为 `patched-legacy`；点「升级到通用版」时先备份为 `main.dex.legacy.<时间戳>`，再安装
+v2.2.1/v2.2.2 100,172 B / `55703d62…`、中间版 99,804 B / `f7ffc4b5…`），卡片显示为 `patched-legacy`；点「升级到通用版」时先备份为 `main.dex.legacy.<时间戳>`，再安装
 通用 dex，已有原版备份保留。升级后重新 `check`，按卡片状态操作。
 
 ### 版本与更新检查
 
 - 仓库：[lukka-hub/si-mount-fix](https://github.com/lukka-hub/si-mount-fix)，
   `update.json` 与 Release 资产都以这里为准。
-- 当前版本：v2.2.2 / versionCode 2220。
-- 升级基线：上一公开发布版为 v2.2.0；v2.2.1 为内部测试版（未发布），变更已并入本版。
-- 兼容层：`main.dex` 为 100,172 B / `55703d620c3deab81122651289ce77730aebda9464a75d501df0069f044d108c`（v2.2.0 为 99,840 B / `5e342a662f9e553ee7ce4dd666cac3de46b2cb08f86d25d0f768e7df7e8d4b51`）。
+- 当前版本：v2.2.3 / versionCode 2230。
+- 升级基线：上一公开发布版为 v2.2.2（100,172 B / `55703d62…`）；v2.2.1 为内部测试版（未发布），其 dex 与 v2.2.2 相同，变更已并入本版。
+- 兼容层：`main.dex` 为 101,308 B / `791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1`（v2.2.0 为 99,840 B / `5e342a662f9e553ee7ce4dd666cac3de46b2cb08f86d25d0f768e7df7e8d4b51`）。
   旧 dex 在面板显示“旧版注入”，可原地升级，原版备份保留；对照见 [version-compat.md](docs/version-compat.md)。
 - `updateJson` 指向仓库 `main` 分支的 `update.json`（Magisk 要求绝对 URL，相对路径拉不到）。
 - `update.json` 按 Magisk 更新格式写：`version` / `versionCode` / `zipUrl` / `changelog`；
@@ -141,8 +141,8 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
 ## 兼容性检测（main.dex）
 
 **适用**：Android 15/16/17（SDK 35/36/37）+ Zygisk 模块 **zygisk-storage-isolation v29.0.1**
-（versionCode 89，`main.dex`）。兼容性检测使用一份 `main.dex`（100,172 B / sha256
-`55703d620c3deab81122651289ce77730aebda9464a75d501df0069f044d108c`）通配 Android 15/16/17，
+（versionCode 89，`main.dex`）。兼容性检测使用一份 `main.dex`（101,308 B / sha256
+`791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1`）通配 Android 15/16/17，
 向下兼容；运行时按系统能力探测，不按 SDK 拆资产。其它模块版本不要使用。
 
 **现象**：SI 的应用列表为空，或隔离应用的导出规则、批量写入、Download 下载不生效。根因是
@@ -164,7 +164,7 @@ server dex，补 server dex 每次开机都会被还原。`main.dex` 是持久�
 
 | 颜色 | 状态 | 含义 |
 |---|---|---|
-| 黄 | 未注入/无法确认 | `original` 可应用；`patched-legacy`（v1.5.8 88,336 B / v2.1 92,856 B / v2.2.0 99,840 B / 中间版 99,804 B）可升级/恢复；`unknown` 可强制恢复（有有效原版备份且版本匹配时）；`no-target`/`unsupported` 显示原因，检查可用、动作按钮隐藏；模块版本不匹配时动作置灰 |
+| 黄 | 未注入/无法确认 | `original` 可应用；`patched-legacy`（v1.5.8 88,336 B / v2.1 92,856 B / v2.2.0 99,840 B / v2.2.1·v2.2.2 100,172 B / 中间版 99,804 B）可升级/恢复；`unknown` 可强制恢复（有有效原版备份且版本匹配时）；`no-target`/`unsupported` 显示原因，检查可用、动作按钮隐藏；模块版本不匹配时动作置灰 |
 | 绿 | 已注入 | `patched`：通用 dex 已写入；重启手机后生效；版本匹配且有原版备份时可恢复；模块版本不匹配时仍为绿色（表示已注入），但动作置灰 |
 | 红 | 错误 | 检查/读取失败或 apply/restore 失败；保留当前文件 |
 
@@ -215,10 +215,10 @@ server dex，补 server dex 每次开机都会被还原。`main.dex` 是持久�
 
 - 原版 `main.dex`：90,740 B，sha256
   `a407674bba778267bac3d50bbdf528fa72fc219f46ef0463ad91bc58a56e82b9`
-- 通用 `main.dex`：100,172 B，sha256
-  `55703d620c3deab81122651289ce77730aebda9464a75d501df0069f044d108c`
+- 通用 `main.dex`：101,308 B，sha256
+  `791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1`
 - 旧版注入 `main.dex`：88,336 B / `5413a01b…`；v2.1 92,856 B / `2f3ca326…`；
-  v2.2.0 99,840 B / `5e342a66…`；中间版 99,804 B / `f7ffc4b5…`
+  v2.2.0 99,840 B / `5e342a66…`；v2.2.1/v2.2.2 100,172 B / `55703d62…`；中间版 99,804 B / `f7ffc4b5…`
 
 `check` 按 sha256 + 大小判断：`original`（可应用）、`patched`（已注入通用版）、
 `patched-legacy`（旧版注入，`LEGACY=1`）、`unknown`（未知版本，拒绝操作）、

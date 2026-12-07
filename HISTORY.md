@@ -368,6 +368,14 @@
   旧 dex 显示 `patched-legacy`（旧版注入），可原地升级；对照见
   [docs/version-compat.md](docs/version-compat.md)。
 
+## v2.2.3（versionCode 2230）：issue #1 读空白/发热与开机守护
+
+- **问题**：GitHub issue #1（三星 A15 / Android 15 / One UI 7）。① v2.2.0 起“指定文件夹读取空白、读取都是空白”、手机发热；v2.1.0 正常。根因：v2.2.0 的 provider guard 允许目录匹配只小写 fd 路径、配置目录用原始大小写拼前缀，`DCIM/Download/Pictures` 等大写目录恒不匹配（v2.2.1/2.2.2 的 `q0.y()` 已修）；v2.2.2 仍保留 SD/UUID 外置卷误拒、`r.c` 预检不归一化、query 过滤 `relative_path=NULL` 误杀、owner/pending 缺失、缩略图仅 `pre==1` 豁免、`q0.k` UUID 判断写反（漏拦）等问题。发热是 guard 逐次 readlink/拼串/`Log.v` 与误拒重试的次生。② 开机后常需到 KSU WebUI 手动“重新守护”：service.sh 只等 6 秒写 `launch_failed`、supervisor stderr 丢 `/dev/null`、陈旧锁只看 pid、eventd 退出后 30 秒才重启。
+- **修复（dex）**：`r.f` 归一化 `/sdcard`、`/mnt/media_rw`、`/mnt/runtime`、`/mnt/user/<卷>`；`r.d` 外置卷 fd 只在预检未知或 owner 命中时放行（round1 审阅 B1/B2 修正）、`pre==2` 放行、缩略图豁免 `pre!=0`、`Log.isLoggable` 门槛、`config==null` 早退；`r.c` 预检先归一化并补 own Android/media，非 emulated 外置卷改为“未知”并继续 `/file/<id>` fallback、最终交 fd 复核（原实现返回 0 直接拒，SD/UUID 公共媒体仍空白）；新增 `r.n` 查 `owner_package_name`（pending 行 owner 即调用包，同路径放行）；`q0.h` 允许集对齐 e/f/g/h 且 `relative_path IS NULL` 回退 `_data`；`q0.k` UUID 判断修正；`q0.d/q0.e` 修正 guard=0/log 语义；`q0.y` 拒绝路径 `/../`。
+- **修复（脚本）**：service.sh 20 秒等待、supervisor 判活、stderr 落 daemon.log、双失败才写 `launch_failed` 并一次自动重试；陈旧锁按 pid cmdline + boot_id 判定；supervisor 3 秒检测/5 秒重启、短命退出退避；`dev_of_path` 未知时 bind 前 fail-closed；rollback 写 failed + 180 秒退避；`boot_wait` 检测 boot_completed/存储可读后立即修复；启动写 ns/SELinux/FUSE 诊断到 daemon.log。
+- **验证方式**：① 静态：三套解码器（baksmali/androguard/jadx）+ 运行时 harness（ART DexClassLoader 反射调用 q0.k/r.f/q0.l/r.c/r.d/q0.h/r.n，含 SD/UUID 假卷、owner 行、缩略图 pre 矩阵；round1 复审后补 r.c 外置/fallback 与 r.d 外置 fd 的 e2e A/B）；② 构建：baksmali→smali 组装 115 类 101,308 B，回读逐指令一致、115/115 类加载；③ 多轮独立静态审阅（review r1/r1b/r2/r2b/r3/r3b，见 si-issue1/reports/）；④ A17 真机多轮（OnePlus PJZ110 / Android 17 / SI v29.0.1）：最终包安装+连续 4 次重启开机守护均自动 `mode=event reason=ok` 无 `launch_failed`；SI 隔离应用仅授权 DCIM 时 DCIMGrid-fullprobe `open=60/60、direct=9/9、query=92/151`（撤销 DCIM 授权时为 0/0，证明 allow/deny 两侧）；guard=1/log/0 的 A/B 与 SI dex 注入回滚/升级链实测；灰测基础 PASS=33/WARN=0/FAIL=0。
+- **版本**：`v2.2.3` / `versionCode 2230`；`main.dex` 101,308 B / `791d8433…`（v2.2.2 为 100,172 B / `55703d62…`，可原地升级）。
+
 ## 兼容与边界
 
 - Android 13~17、Magisk/KernelSU、FUSE 存储；

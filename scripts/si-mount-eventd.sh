@@ -14,6 +14,12 @@ INST_NAME=si_mount_fix
 HEALTH=300          # 空闲健康检查间隔（秒）
 VERSION=$(timeout -k 1 5 sed -n 's/^version=v//p' "$MOD/module.prop" 2>/dev/null | head -1)
 [ -n "$VERSION" ] || VERSION="?"
+# 锁文件写 boot_id 供 service.sh/restart 判定陈旧锁（旧格式只有 pid，必须兼容）。
+BOOT_ID=""
+if [ -r /proc/sys/kernel/random/boot_id ]; then
+  read -r BOOT_ID < /proc/sys/kernel/random/boot_id 2>/dev/null
+fi
+case "$BOOT_ID" in ''|*[!A-Za-z0-9_.-]*) BOOT_ID=0 ;; esac
 
 mkdir -p "$DATA" 2>/dev/null
 export SI_DATA="$DATA"
@@ -60,6 +66,41 @@ uptime_s() {
   esac
   [ "$_u" -lt 0 ] && _u=0
   echo "$_u"
+}
+
+# S6：boot_completed=1 且 CE 存储可读时，boot_wait/fuse_missing 不必等满退避。
+# getprop 失败/路径不可读按“未就绪”处理（fail-closed，继续退避）。
+boot_ready() {
+  [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 1
+  [ -r /storage/emulated/0 ] && return 0
+  [ -r /proc/1/root/storage/emulated/0 ] && return 0
+  return 1
+}
+# 就绪时把 RETRY_AT 提前到 1s；最多每 5 秒触发一次，避免 FUSE 实际未就绪时打转。
+boot_fast_retry() {
+  boot_ready || return 1
+  _bf=$(mono)
+  [ $((_bf - FUSE_FAST_AT)) -ge 5 ] || return 1
+  FUSE_FAST_AT=$_bf
+  RETRY_AT=$((_bf + 1))
+  if [ $((_bf - FUSE_FAST_LOGGED)) -ge 60 ]; then
+    FUSE_FAST_LOGGED=$_bf
+    log "boot_completed/CE 存储就绪，提前重试（不等满退避）"
+  fi
+  return 0
+}
+# 轮询模式的 fuse_missing：按 5 秒片睡，期间 boot_completed/CE 就绪就提前返回，
+# 由 poll_loop 立刻 run_fix（保留 fail-closed，FUSE 仍未就绪时 fix 会再次 defer）。
+sleep_boot_aware() {   # $1=最长秒数
+  _sb=0
+  while [ "$_sb" -lt "$1" ]; do
+    _chunk=5
+    [ $(( $1 - _sb )) -lt "$_chunk" ] && _chunk=$(( $1 - _sb ))
+    sleep "$_chunk"
+    _sb=$((_sb + _chunk))
+    boot_ready && return 0
+  done
+  return 1
 }
 
 # trace_pipe 只允许一个读者；open 失败也可能是 EACCES/ELOOP/EISDIR 等坏实例。
@@ -143,6 +184,11 @@ LAST_SANDBOX=0; SAND_GONE=0; SAND_STALE=0; SAND_ROLLBACK=0; SAND_SKIP=0; SAND_OV
 SAND_LOGGED=""
 LAST_FIX_MS=0
 DEFER_COUNT=0; FUSE_GRACE=180; FUSE_BACKOFF_MAX=30; FUSE_RETRY=60
+FUSE_FAST_AT=0; FUSE_FAST_LOGGED=0   # boot_completed 提前重试的 5 秒限频
+# S5 事件预算：同一 60 秒窗口最多 10 次 run_fix（2 秒门之外的第二道闸），
+# 到限只暂停到窗口结束，不丢事件；boot_wait/fuse_missing 不受限（本身是退避驱动）。
+RUN_BUDGET=10; RUN_WINDOW=60; RUN_WIN=0; RUN_N=0; RUN_HOLD=0
+IMMEDIATE_ONCE=0     # 修成功后只放行一次“立即复检”，不再用 LAST_RUN=0 无限绕过 2 秒门
 EVENT_RETRY_AT=0          # kprobe/selftest 失败后，多久再尝试切回事件模式（秒）
 POLL_REASON=""           # 轮询降级原因；run_fix 成功时不能把它洗成 ok
 FUSE_MISSING_LOGGED=0
@@ -348,12 +394,28 @@ sample_blind() {
 run_fix() {
   now=$(now_s)
   # 事件密集（装包/启动风暴）时最多 2 秒扫一次，避免重复整表扫描。
-  if [ "$LAST_RUN" -gt 0 ] && [ $((now - LAST_RUN)) -lt 2 ]; then
+  # 修成功后只放行一次立即复检（IMMEDIATE_ONCE），不再用 LAST_RUN=0 无限绕过 2 秒门。
+  if [ "$LAST_RUN" -gt 0 ] && [ $((now - LAST_RUN)) -lt 2 ] && [ "$IMMEDIATE_ONCE" != 1 ]; then
     # defer/wait 的退避由 RETRY_AT 驱动，不能被 2 秒门改短；这类扫描本身很便宜。
     case "$REASON" in
       boot_wait|fuse_missing) ;;
       *) RETRY_AT=$(( $(mono) + 2 )); return 0 ;;
     esac
+  fi
+  IMMEDIATE_ONCE=0
+  # S5 事件预算：同窗口最多 RUN_BUDGET 轮整表扫描；到限暂停到窗口结束（不丢事件）。
+  _nm=$(mono)
+  if [ "$RUN_WIN" -eq 0 ] || [ "$_nm" -ge "$RUN_WIN" ]; then
+    RUN_WIN=$((_nm + RUN_WINDOW)); RUN_N=0; RUN_HOLD=0
+  fi
+  RUN_N=$((RUN_N + 1))
+  if [ "$RUN_N" -gt "$RUN_BUDGET" ] && [ "$REASON" != "boot_wait" ] && [ "$REASON" != "fuse_missing" ]; then
+    if [ "$RUN_HOLD" != 1 ]; then
+      RUN_HOLD=1
+      log "事件限流：${RUN_WINDOW}s 内已扫描 ${RUN_BUDGET} 轮，暂停到窗口结束"
+    fi
+    RETRY_AT=$RUN_WIN
+    return 0
   fi
   LAST_RUN=$now
   health
@@ -384,6 +446,8 @@ run_fix() {
       esac
       [ "$_bo" -gt "$FUSE_BACKOFF_MAX" ] && _bo=$FUSE_BACKOFF_MAX
       RETRY_AT=$(( $(mono) + _bo ))
+      # S6：boot_completed=1 且 CE 存储可读时提前重试（最多每 5 秒一次）。
+      [ "$_bo" -gt 5 ] && boot_fast_retry
       write_status
       publish
       return 0
@@ -395,6 +459,7 @@ run_fix() {
       log "FUSE 层 ${_up}s 未就绪（fail-closed，继续每 60s 重试）"
     fi
     RETRY_AT=$(( $(mono) + FUSE_RETRY ))
+    boot_fast_retry   # 就绪则只等 1s 重试，未就绪仍按 FUSE_RETRY 退避
     write_status
     publish
     return 0
@@ -445,8 +510,9 @@ run_fix() {
       TOTAL=$((TOTAL + fixed))
       echo "$TOTAL" > "$DATA/.total" 2>/dev/null
       log "修复 $fixed 条（broken=$broken, checked=$checked）"
-      # 刚修过：下一个事件立即允许再扫，让 <1 秒的 churn 判据可达。
-      LAST_RUN=0
+      # 刚修过：只放行下一次“立即复检”，让 <1 秒的 churn 判据可达；
+      # 不再把 LAST_RUN 归零（否则事件密集时 2 秒门被无限绕过）。
+      IMMEDIATE_ONCE=1
       LAST_FIX_MS=$(date +%s%3N 2>/dev/null)
       case "$LAST_FIX_MS" in ''|*[!0-9]*) LAST_FIX_MS=0 ;; esac
     fi
@@ -520,7 +586,11 @@ run_fix() {
                     ;;
                   rollback) log "沙箱回滚残留: $_spkg (pid=${_spid:-?} uid=${_suid:-?} ns=${_sns:-?} reason=${_sreason:-?})（需重启应用）" ;;
                   overlay) log "沙箱叠层: $_spkg (pid=${_spid:-?} uid=${_suid:-?} ns=${_sns:-?} tn=${_stn:-?})（同源多层，功能正常；重启应用后清理）" ;;
-                  skip)    log "沙箱未重建: $_spkg（安全拒绝，需重启应用）" ;;
+                  skip)
+                    _sx="安全拒绝"
+                    [ -n "$_sreason" ] && _sx="reason=$_sreason，安全拒绝"
+                    log "沙箱未重建: $_spkg（$_sx，需重启应用）"
+                    ;;
                 esac
                 ;;
             esac
@@ -579,13 +649,24 @@ if ! mkdir "$LOCK" 2>/dev/null; then
       i=$((i+1))
     done
   fi
-  if [ -n "$lp" ] && [ -d "/proc/$lp" ] && \
+  # S2：锁写 boot_id 后，跨 boot 的锁一律按陈旧处理（旧格式没有该文件，仍看 cmdline）。
+  _lb=$(cat "$LOCK/boot_id" 2>/dev/null)
+  _lb_stale=0
+  if [ -n "$_lb" ] && [ "$BOOT_ID" != 0 ] && [ "$_lb" != "$BOOT_ID" ]; then
+    _lb_stale=1
+  fi
+  if [ "$_lb_stale" = 0 ] && [ -n "$lp" ] && [ -d "/proc/$lp" ] && \
      tr '\0' ' ' < "/proc/$lp/cmdline" 2>/dev/null | grep -q 'si-mount-eventd\.sh'; then
     exit 0                      # 活着的确实是另一个守护：让位（不按时间判陈旧）
   fi
   rm -rf "$LOCK" 2>/dev/null; mkdir "$LOCK" 2>/dev/null || exit 0
 fi
 echo "$$" > "$LOCK/pid"
+# 向后兼容：旧版本/restart 只读 pid；boot_id 与 cmdline 指纹是给 service.sh 判陈旧锁用的。
+if [ "$BOOT_ID" != 0 ]; then
+  printf '%s\n' "$BOOT_ID" > "$LOCK/boot_id" 2>/dev/null
+fi
+printf '%s\n' 'si-mount-eventd.sh' > "$LOCK/cmdline" 2>/dev/null
 trap 'if [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$LOCK" 2>/dev/null; fi' EXIT
 trap 'if [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$LOCK" 2>/dev/null; fi; exit 0' INT TERM HUP
 
@@ -597,6 +678,28 @@ MODE=starting; REASON=boot; write_status
 dbg "starting status written"
 publish force
 dbg "starting publish done"
+
+# S7：守护自己的启动上下文只写一次（不随每轮 run_fix 刷），用于区分
+# “namespace 旧 / SELinux 拒绝 / FUSE 未就绪 / 没执行”几类开机失败。
+_ctx_boot=$(getprop sys.boot_completed 2>/dev/null); [ -n "$_ctx_boot" ] || _ctx_boot='?'
+_ctx_ce=$(getprop sys.user.0.ce_available 2>/dev/null); [ -n "$_ctx_ce" ] || _ctx_ce='?'
+_ctx_dom=$(cat /proc/self/attr/current 2>/dev/null); [ -n "$_ctx_dom" ] || _ctx_dom='?'
+_ctx_ns=$(readlink /proc/self/ns/mnt 2>/dev/null)
+_ctx_ns1=$(readlink /proc/1/ns/mnt 2>/dev/null)
+_ctx_same='?'
+if [ -n "$_ctx_ns" ] && [ -n "$_ctx_ns1" ]; then
+  if [ "$_ctx_ns" = "$_ctx_ns1" ]; then _ctx_same=yes; else _ctx_same=no; fi
+fi
+[ -n "$_ctx_ns" ] || _ctx_ns='?'
+[ -n "$_ctx_ns1" ] || _ctx_ns1='?'
+_ctx_emu=no
+if [ -d /mnt/user/0/emulated ] || [ -L /mnt/user/0/emulated ]; then _ctx_emu=yes; fi
+_ctx_fh=$(awk '$5=="/mnt/user/0/emulated"{print $3; exit}' /proc/1/mountinfo 2>/dev/null)
+[ -n "$_ctx_fh" ] || _ctx_fh='?'
+_ctx_fs=$(awk '$5=="/mnt/user/0/emulated"{print $3; exit}' /proc/self/mountinfo 2>/dev/null)
+[ -n "$_ctx_fs" ] || _ctx_fs='?'
+_ctx_up=$(uptime_s)
+log "启动上下文 boot=$_ctx_boot ce=$_ctx_ce uptime=$_ctx_up selinux=$_ctx_dom ns_self=$_ctx_ns ns_init=$_ctx_ns1 ns_same=$_ctx_same emulated=$_ctx_emu fuse_host=$_ctx_fh fuse_self=$_ctx_fs"
 
 if [ "$ENABLED" != "1" ]; then
   MODE=off; REASON=disabled; write_status; publish force
@@ -814,7 +917,7 @@ poll_loop() {
     else
       case "$REASON" in
         boot_wait)    sleep 5 ;;
-        fuse_missing) sleep "$FUSE_RETRY" ;;
+        fuse_missing) sleep_boot_aware "$FUSE_RETRY" ;;
         *)
           # young/churn 会设置 RETRY_AT（MIN_AGE+2 / 熔断到期）；轮询模式也要消费它，
           # 否则 README 承诺的“稍后补扫”要等满一个 POLL_INTERVAL。
@@ -908,6 +1011,11 @@ if [ "$MODE" = "event" ]; then
     fi
     [ "$t" -gt "$HEALTH" ] && t=$HEALTH
     [ "$t" -lt 1 ] && t=1
+    # boot_wait/fuse_missing 期间最多每 5 秒醒一次，探测 boot_completed/CE 是否就绪；
+    # 不能只等最长 30/60 秒的退避（S6）。
+    case "$REASON" in
+      boot_wait|fuse_missing) [ "$t" -gt 5 ] && t=5 ;;
+    esac
 
     # 退出码必须紧跟 read 取，放在 if 之后会被“未命中返回 0”吞掉。
     t_start=$(mono)
@@ -924,8 +1032,14 @@ if [ "$MODE" = "event" ]; then
         log "收到事件，事件通道已恢复"
         write_status; publish force
       fi
-      # FUSE 等待期只由 RETRY_AT 退避驱动，事件不绕过退避。
+      # 事件预算暂停期内忽略事件；窗口结束由 RETRY_AT 定时器恢复（不丢事件）。
+      if [ "$RUN_HOLD" = 1 ]; then
+        continue
+      fi
+      # FUSE 等待期只由 RETRY_AT 退避驱动，事件不绕过退避；但 boot_completed/CE
+      # 已就绪时允许把重试提前，避免“FUSE 就绪事件被直接丢弃”（S6）。
       if [ "$REASON" = "boot_wait" ] || [ "$REASON" = "fuse_missing" ]; then
+        boot_fast_retry
         continue
       fi
       # 刚修完 <1 秒：立即复检，让 churn 的 <1 秒判据可达。
@@ -984,6 +1098,10 @@ if [ "$MODE" = "event" ]; then
     if [ "$NEXT_BLIND" -gt 0 ] && [ "$_nowm" -ge "$NEXT_BLIND" ]; then
       sample_blind
       NEXT_BLIND=$(( _nowm + BLIND_EVERY ))
+    fi
+    # 等待读超时（≤5s 一次）时探测 boot_completed/CE：就绪则把 RETRY_AT 提前。
+    if [ "$REASON" = "boot_wait" ] || [ "$REASON" = "fuse_missing" ]; then
+      boot_fast_retry
     fi
     if [ "$RETRY_AT" -gt 0 ] && [ "$_nowm" -ge "$RETRY_AT" ]; then
       RETRY_AT=0

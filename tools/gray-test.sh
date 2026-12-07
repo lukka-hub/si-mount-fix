@@ -1,13 +1,13 @@
 #!/system/bin/sh
-# si-mount-fix v2.2.2 灰测脚本（设备侧，root）
+# si-mount-fix v2.2.3 灰测脚本（设备侧，root）
 #
-# 用途：在真机安装 v2.2.2 模块并重启后，验证本次「沙箱重建解码修复 + 僵死分类修正
+# 用途：在真机安装 v2.2.3 模块并重启后，验证本次「沙箱重建解码修复 + 僵死分类修正
 # + 日志去重」是否生效。基础模式全部只读；只有显式 --full 才会做侵入性自愈测试：
 # 会 kill MediaProvider（系统会自动拉起并重挂 FUSE），并可能在失败退避到期后手动
 # 执行一次本模块的修复脚本 fix-si-mounts.sh（会真实补挂载/写模块状态），执行前二次确认。
 #
 # 用法（root shell / MT 终端 / KsuWebUI 都行）：
-#   sh /sdcard/Download/DSH-Go/si-mount-fix-v2.2.2/gray-test.sh
+#   sh /sdcard/Download/DSH-Go/si-mount-fix-v2.2.3/gray-test.sh
 #   sh .../gray-test.sh --full            # 受控实验：kill MediaProvider，可能手动跑一次模块修复
 #   sh .../gray-test.sh --watch 120       # 运行观察时长（默认 60 秒）
 #   sh .../gray-test.sh --no-confirm      # --full 时跳过交互确认（自动化用，谨慎）
@@ -113,7 +113,7 @@ mkdir -p "$OUT" 2>/dev/null || { echo "无法写报告目录 $OUT（先确认 /s
 : > "$CONSOLE" 2>/dev/null
 log() { _out "$*"; }
 
-log "# si-mount-fix v2.2.2 灰测"
+log "# si-mount-fix v2.2.3 灰测"
 log "时间：$(date '+%Y-%m-%d %H:%M:%S %Z')"
 log "设备：$(getprop ro.product.brand 2>/dev/null) $(getprop ro.product.model 2>/dev/null) / Android $(getprop ro.build.version.release 2>/dev/null) (SDK $(getprop ro.build.version.sdk 2>/dev/null))"
 log "脚本目录：$HERE"
@@ -130,9 +130,10 @@ log "已安装模块版本：$MVER / $MCODE"
 [ -f "$MOD/disable" ] && warn "模块被停用（存在 $MOD/disable），本脚本仍会检查文件但不保证守护在跑" || ok "模块未停用"
 
 # manifest（与 zip/脚本同目录）
-MPVER=""; MSHA_FIX=""; MSHA_EVENTD=""; MSHA_DEX=""; MZIP=""; MZIP_SHA=""
+MPVER=""; MPCODE=""; MSHA_FIX=""; MSHA_EVENTD=""; MSHA_DEX=""; MZIP=""; MZIP_SHA=""
 if [ -f "$MANIFEST" ]; then
   MPVER=$(sed -n 's/^version=//p' "$MANIFEST" | head -1)
+  MPCODE=$(sed -n 's/^versionCode=//p' "$MANIFEST" | head -1)
   MSHA_FIX=$(sed -n 's/^sha_fix=//p' "$MANIFEST" | head -1)
   MSHA_EVENTD=$(sed -n 's/^sha_eventd=//p' "$MANIFEST" | head -1)
   MSHA_DEX=$(sed -n 's/^sha_dex=//p' "$MANIFEST" | head -1)
@@ -143,8 +144,14 @@ else
   warn "缺少 $MANIFEST（不是从发布包目录运行？版本/哈希校验将跳过）"
 fi
 if [ -n "$MPVER" ]; then
-  [ "$MVER" = "$MPVER" ] && [ "$MCODE" = "2220" ] && ok "模块版本匹配清单：$MVER / $MCODE" \
-    || bad "模块版本不符：已装 $MVER/$MCODE，清单 $MPVER/2220（先安装/重启 v2.2.2）"
+  # 版本号以交付清单为准（清单由构建时生成，脚本不写死版本），避免升级后灰测脚本误报。
+  if [ -n "$MPCODE" ]; then
+    [ "$MVER" = "$MPVER" ] && [ "$MCODE" = "$MPCODE" ] && ok "模块版本匹配清单：$MVER / $MCODE" \
+      || bad "模块版本不符：已装 $MVER/$MCODE，清单 $MPVER/$MPCODE（先安装/重启 $MPVER）"
+  else
+    [ "$MVER" = "$MPVER" ] && ok "模块版本匹配清单：$MVER / $MCODE" \
+      || bad "模块版本不符：已装 $MVER/$MCODE，清单 $MPVER（先安装/重启 $MPVER）"
+  fi
 fi
 if [ -n "$MSHA_FIX" ]; then
   G=$(sha "$FIX"); [ "$G" = "$MSHA_FIX" ] && ok "fix-si-mounts.sh 哈希与发布包一致" || bad "fix-si-mounts.sh 哈希不符：$G ≠ $MSHA_FIX"
@@ -173,13 +180,19 @@ if [ -n "$DPID" ] && [ -d "/proc/$DPID" ]; then ok "守护进程存活：pid=$DP
 if [ -f "$STATUS" ]; then
   log "status.json：$(cat "$STATUS" 2>/dev/null)"
   SV=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$STATUS" | head -1)
-  # status.json 的 version 来自 eventd `sed 's/^version=v//p' module.prop`，形如 "2.2.2"（无 v）；
-  # 同时兼容带 v 的写法。清单版本形如 v2.2.2，这里统一去掉前缀再比。
+  # status.json 的 version 来自 eventd `sed 's/^version=v//p' module.prop`，形如 "2.2.3"（无 v）；
+  # 同时兼容带 v 的写法。期望版本优先取交付清单；没有清单（单独拷脚本运行）时取已安装
+  # module.prop 的版本，两者都没有才跳过——任何情况下都不写死版本号。
   _svexpect=${MPVER#v}
-  case "$_svexpect" in ''|'v'*) _svexpect=2.2.2 ;; esac
-  case "$SV" in
-    "$_svexpect"|"v$_svexpect") ok "守护上报版本 $_svexpect" ;;
-    *) bad "守护上报版本 $SV（期望 $_svexpect：模块装好后要重启手机，旧守护在跑时灰测结论不可信）" ;;
+  case "$_svexpect" in ''|'v'*) _svexpect=${MVER#v} ;; esac
+  case "$_svexpect" in
+    ''|'v'*)
+      warn "缺少清单且无法确定模块版本，跳过守护版本比对" ;;
+    *)
+      case "$SV" in
+        "$_svexpect"|"v$_svexpect") ok "守护上报版本 $_svexpect" ;;
+        *) bad "守护上报版本 $SV（期望 $_svexpect：模块装好后要重启手机，旧守护在跑时灰测结论不可信）" ;;
+      esac ;;
   esac
   case "$(sed -n 's/.*"reason":"\([^"]*\)".*/\1/p' "$STATUS" | head -1)" in
     ok) ok "守护 reason=ok" ;;
@@ -243,13 +256,13 @@ EOS
     fi
   done
 else
-  bad "无法从 $FIX 提取 dev_of_path（模块不是 v2.2.2？）"
+  bad "无法从 $FIX 提取 dev_of_path（模块不是 v2.2.3？）"
 fi
 rm -rf "$TD" 2>/dev/null
 
 # ---------- 4) 静态检查：新分类/新日志/去重代码在位 ----------
 log ""
-log "## 4. v2.2.2 行为代码在位（静态）"
+log "## 4. v2.2.3 行为代码在位（静态）"
 grep -q 'sandbox_overlay' "$FIX" && ok "fix：存在 sandbox_overlay 分类" || bad "fix：缺少 sandbox_overlay 分类"
 grep -q 'T0R\[TN\]' "$FIX" && ok "fix：awk 记录每层 dev/root（同源叠层判据）" || bad "fix：缺少每层 dev/root 记录"
 grep -q '_ssig="$_skind|$_spkg|$_spid|$_suid|$_sns"' "$EVENTD" && ok "eventd：持续状态按 kind|pkg|pid|uid|ns 去重" || bad "eventd：缺少签名去重"
@@ -476,7 +489,7 @@ else
   log "灰测结果：FAIL（把整个报告目录发回：$OUT）"
 fi
 {
-  echo "# si-mount-fix v2.2.2 灰测报告"
+  echo "# si-mount-fix v2.2.3 灰测报告"
   echo
   echo "- 时间：$(date '+%Y-%m-%d %H:%M:%S')"
   echo "- 设备：$(getprop ro.product.brand) $(getprop ro.product.model) / Android $(getprop ro.build.version.release)"

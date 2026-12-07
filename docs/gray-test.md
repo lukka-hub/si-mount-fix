@@ -1,38 +1,41 @@
-# si-mount-fix v2.2.2 灰测说明
+# si-mount-fix v2.2.3 灰测说明
 
-这份说明配合 `gray-test.sh` 使用：在真机上安装 v2.2.2 模块并重启后，跑一遍脚本确认本次修复在你的设备上生效，并把报告发回。
+这份说明配合 `gray-test.sh` 使用：在真机上安装 v2.2.3 模块并重启后，跑一遍脚本确认本次修复在你的设备上生效，并把报告发回。
 
 ## 这次改了什么（灰测要盯什么）
 
-1. **修了一个会让“沙箱重建永远失败”的回归**（上一版工作区引入）：FUSE 设备号解码错误（本机 `0:300` 被算成 `4096:44`），导致 FUSE 重挂后模块每 180 秒重试重建、永远校验失败，只能重启应用。
-   灰测点：**FUSE 重挂（MediaProvider 被杀/自己重启）后，模块应能自动“沙箱重建”，不再反复写 `/@sandbox failed`**。
-2. **“沙箱僵死”分类修正**：之前把“同源叠层”（每层都是本包沙箱，功能通常正常）也报成“沙箱僵死”；现在分开：
-   - 同源叠层 → `沙箱叠层`（可忽略，重启应用后清理，不再当故障）；
-   - 他源残留/回滚不干净 → `沙箱回滚残留`（需重启应用）；
-   - 只有真正的旧 FUSE 会话/栈顶不符才 → `沙箱僵死`。
-3. **日志去重**：`沙箱僵死/回滚残留/叠层` 按事件（包+pid+uid+ns）只记一次，不再随其它事件重放刷屏；日志里带 pid/uid/ns/reason。
-4. `status.json` 新增 `sandbox_overlay` 字段；`.repairs` 失败行追加 `reason=`。
+1. **issue #1：隔离应用读“指定文件夹”空白**（三星 A15 / One UI 7 反馈）：
+   - 兼容层 dex 修正 provider guard 的路径归一化/大小写（SD/UUID 外置卷、`/sdcard`、`/mnt/media_rw`、`/mnt/user/...`）、`_data` 预检先归一再判定（未知交 fd 复核，不再 open 前误拒）、query 允许集补齐并处理 `relative_path=NULL`、owner 行放行、缩略图缓存豁免。
+   灰测点：**隔离应用能读取授权目录里的图片/视频，列表不为 0 行；未授权目录仍被拒**。
+2. **issue #1：读取发热**：guard 只在可调试级别才拼日志串、`config==null` 提前返回，减少每 open 的 readlink/日志开销。
+3. **issue #1：开机后要手动“重新守护”**：
+   - service.sh 等待 eventd 最多 20 秒（旧版 6 秒会误报 `launch_failed`），只有 supervisor 与 eventd 都不在时才写启动失败，并安排一次约 25 秒的自动重试；
+   - `.daemon.lock` 判活加 cmdline + boot_id 校验（解决 PID 复用/陈旧锁）；
+   - supervisor 3 秒检测、5 秒重启，连续短命退出按 5/10/20/30 秒退避；
+   - eventd 在 `boot_completed`/CE 就绪后立即尝试修复，不再干等退避。
+   灰测点：**重启后不碰 WebUI，`status.json` 的 `mode=event reason=ok`，`daemon.log` 有启动上下文，无需手动重启守护**。
+4. 上一版 v2.2.2 的沙箱重建/僵死分类修复保持有效（灰测 `--full` 仍可验证）。
 
 ## 安装
 
 1. 手机 root（Magisk / KernelSU 均可），已装 Storage Isolation（存储空间隔离）+ 本模块旧版本。
-2. 用 Magisk/KernelSU 管理器安装 `si-mount-fix-v2.2.2.zip`，**重启手机**（脚本要等新版守护起来才是 v2.2.2）。
+2. 用 Magisk/KernelSU 管理器安装 `si-mount-fix-v2.2.3.zip`，**重启手机**（脚本要等新版守护起来才是 v2.2.3）。
 3. 确认模块已启用。
 
 ## 运行
 
 ```sh
 # 基础灰测（只读，约 1-2 分钟）
-su -c 'sh /sdcard/Download/DSH-Go/si-mount-fix-v2.2.2/gray-test.sh'
+su -c 'sh /sdcard/Download/DSH-Go/si-mount-fix-v2.2.3/gray-test.sh'
 
 # 追加受控自愈实验（会 kill 掉 MediaProvider，系统会自动重启它；期间应用沙箱短暂失效）
-su -c 'sh /sdcard/Download/DSH-Go/si-mount-fix-v2.2.2/gray-test.sh --full'
+su -c 'sh /sdcard/Download/DSH-Go/si-mount-fix-v2.2.3/gray-test.sh --full'
 
 # 观察时长/无人值守
 su -c 'sh .../gray-test.sh --watch 120 --full --no-confirm'
 ```
 
-脚本会自己找同目录的 `gray-test-manifest.txt`（版本/哈希核对）、`si-mount-fix-v2.2.2.zip`（完整性核对）。
+脚本会自己找同目录的 `gray-test-manifest.txt`（版本/哈希核对）、`si-mount-fix-v2.2.3.zip`（完整性核对）。
 把整份报告目录的路径（脚本末尾会打印）压缩发回即可，通常是：
 
 ```
