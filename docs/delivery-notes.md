@@ -5,7 +5,7 @@
   僵死/回滚/同源叠层三分类；重建并发叠层和解；eventd 按 `kind|pkg|pid|uid|ns` 去重 +
   身份字段；`.repairs` reason；`status.json` 增加 `sandbox_overlay`。
 - 构建：`sh tools/build.sh`（构建前跑全量测试 21 项含慢测试）通过；zip 可复现：
-  `si-mount-fix-v2.2.2.zip` = 183,687 B / `db3a0bceca9fc28c1ea7abd4705f965b95037b0035dd795c65e3eb3585b9ecd4`。
+  `si-mount-fix-v2.2.2.zip` = 183,582 B / `ebf45691ee6ae56a923810a980196767a5cf8c1eb3f61a451b2b7508c41ffd3e`。
 - 交付目录（工作区 `dist/v2.2.2/`，手机同目录 `/sdcard/Download/DSH-Go/si-mount-fix-v2.2.2/`）：
   - `si-mount-fix-v2.2.2.zip`（sha 见上）
   - `gray-test.sh`（sha 以 `gray-test-manifest.txt` 为准）
@@ -38,10 +38,10 @@
 
 - Release：https://github.com/lukka-hub/si-mount-fix/releases/tag/v2.2.2
 - tag `v2.2.2` → commit `02f22aa`（main）；CI（shellcheck + 21 tests + build）全绿，release job 自动发布。
-- 官方资产 `si-mount-fix.zip` = 183,687 B / `db3a0bce…`（与本包内 zip 一致；曾因 v2.2.1 dex 文档更正
-  重建过一次，模块脚本/`main.dex` 未变，仅 CHANGELOG/README 文本更新）。
-- 版本兼容：v2.2.1 实际更新过 `main.dex`（99,840→100,172 B，`5e342a66…`→`55703d62…`）但未单独发版；
-  v2.2.0 旧 dex 在 v2.2.2 面板显示「旧版注入」可一键升级，逻辑与以往一致；
+- 官方资产 `si-mount-fix.zip` = 183,582 B / `ebf45691…`（与本包内 zip 一致；按“以 v2.2.0 为基线、
+  v2.2.1 标注为内部版”的用户视角重写发布说明后重建，模块脚本/`main.dex` 未变，仅 CHANGELOG/README 更新）。
+- **用户升级路径**：上一个公开发布版是 v2.2.0；v2.2.1 是内部测试版、未发布，用户从 v2.2.0 直接升到
+  v2.2.2 即可，一次获得全部修复/优化。v2.2.0 旧 dex 在面板显示「旧版注入」可一键升级，逻辑与以往一致；
   对照见仓库 `docs/version-compat.md`。
 - `update.json` 的 v2.2.2 zipUrl 已可用（302→200）。
 
