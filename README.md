@@ -124,12 +124,15 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
   `update.json` 与 Release 资产都以这里为准。
 - 当前版本：v2.2.2 / versionCode 2220。
 - 升级基线：上一公开发布版为 v2.2.0；v2.2.1 为内部测试版（未发布），变更已并入本版。
-- 兼容层：`main.dex` 为 100,172 B / `55703d62…`（v2.2.0 为 99,840 B / `5e342a66…`）。
+- 兼容层：`main.dex` 为 100,172 B / `55703d620c3deab81122651289ce77730aebda9464a75d501df0069f044d108c`（v2.2.0 为 99,840 B / `5e342a662f9e553ee7ce4dd666cac3de46b2cb08f86d25d0f768e7df7e8d4b51`）。
   旧 dex 在面板显示“旧版注入”，可原地升级，原版备份保留；对照见 [version-compat.md](docs/version-compat.md)。
 - `updateJson` 指向仓库 `main` 分支的 `update.json`（Magisk 要求绝对 URL，相对路径拉不到）。
 - `update.json` 按 Magisk 更新格式写：`version` / `versionCode` / `zipUrl` / `changelog`；
   `zipUrl` 指向对应 tag 的 GitHub Release 资产，发版时自动更新。`changelog` 指向
   [CHANGELOG.md](CHANGELOG.md)，只列当前版本的更新内容。
+- Release 正文格式：`docs/release-notes/<tag>.md`，只保留「修复 / 优化」两段、条目简短；
+  CI 优先取该文件，缺失时回退 CHANGELOG。模板见
+  [docs/release-notes/TEMPLATE.md](docs/release-notes/TEMPLATE.md)。
 
 **打开面板**：KernelSU 管理器可在模块页打开 WebUI；Magisk 本体没有内建 WebUI，
 需安装 **KsuWebUI Standalone** 后从其中打开本模块。没有 WebUI 时，点模块的「操作」按钮
