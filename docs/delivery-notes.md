@@ -5,7 +5,7 @@
   僵死/回滚/同源叠层三分类；重建并发叠层和解；eventd 按 `kind|pkg|pid|uid|ns` 去重 +
   身份字段；`.repairs` reason；`status.json` 增加 `sandbox_overlay`。
 - 构建：`sh tools/build.sh`（构建前跑全量测试 21 项含慢测试）通过；zip 可复现：
-  `si-mount-fix-v2.2.2.zip` = 184,199 B / `e8c9a9009c9b5e27db6bbc1bbc4c41366c94336dfd964e5444b669e201c9703d`。
+  `si-mount-fix-v2.2.2.zip` = 183,323 B / `3d200541bdccb823c5542cfa6c0b9131cde739d12447b5c19cb2038d0b9ef56f`。
 - 交付目录（工作区 `dist/v2.2.2/`，手机同目录 `/sdcard/Download/DSH-Go/si-mount-fix-v2.2.2/`）：
   - `si-mount-fix-v2.2.2.zip`（sha 见上）
   - `gray-test.sh`（sha 以 `gray-test-manifest.txt` 为准）
@@ -34,10 +34,16 @@
 - 三类日志分支：真机仅实际出现 `old-fuse stale`（均属真僵死、可归因）；`rollback`（他源残留）与
   `sandbox_overlay`（同源叠层）本机未出现，由单测/fixture 覆盖——属预期低频，不是漏测。
 
+## 发布信息（GitHub）
+
+- Release：https://github.com/lukka-hub/si-mount-fix/releases/tag/v2.2.2
+- tag `v2.2.2` → commit `02f22aa`（main）；CI（shellcheck + 21 tests + build）全绿，release job 自动发布。
+- 官方资产 `si-mount-fix.zip` = 183,323 B / `3d200541…`（与本包内 zip 一致）。
+- `update.json` 的 v2.2.2 zipUrl 已可用（302→200）。
+
 ## 发布前注意
 
-1. **先创建 GitHub Release `v2.2.2`**（或同步 update.json 的 zipUrl）：release 未建前，
-   模块 `update.json` 指向的 v2.2.2 zipUrl 会 404（v2.2 的旧 release 正常）。
+1. Release 已发布（见上）。后续版本仍需**先合并/推送 main 的 update.json，再打 tag**，否则 release job 会拒绝。
 2. 本次改动已提交到 `main`，并随 `v2.2.2` tag 由 GitHub Actions 自动构建/发布 Release（CI 流程见
    `.github/workflows/ci.yml`：tag 必须在 main 上、main 的 update.json 必须已是本版本）。
    仓库内**不要**提交本机未跟踪的 `tools/si-diag*`、`tools/si-oneclick.sh`、`probe/fullprobe*` 等
