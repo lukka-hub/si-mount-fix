@@ -122,15 +122,10 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
 
 - 仓库：[lukka-hub/si-mount-fix](https://github.com/lukka-hub/si-mount-fix)，
   `update.json` 与 Release 资产都以这里为准。
-- 当前版本：v2.2.2 / versionCode 2220；版本只有一个来源：`module.prop` 的 `version=v2.2.2`
-  与 `versionCode=2220`。
-- **升级路径（用户视角）**：上一个公开发布版是 **v2.2.0**。v2.2.1 是内部测试版、没有公开发布，
-  所以从 v2.2.0 直接升到 v2.2.2 即可，会一次获得 v2.2.1 + v2.2.2 的全部改进（DCIM 读取修复、
-  WebUI 误报修复、层校验修复、沙箱重建修复、僵死提示降噪等）。
-- **兼容层 dex**：本版 `main.dex` 为 100,172 B / `55703d62…`（v2.2.0 是 99,840 B / `5e342a66…`，
-  内部版 v2.2.1 首次更新）。仍是一份 dex 通配 Android 15/16/17；已装 v2.2.0 旧 dex 时面板显示
-  `patched-legacy`（「旧版注入 · 可升级」），点「升级到通用版」即可原地升级，原版备份保留。
-  完整对照见 [version-compat.md](docs/version-compat.md)。
+- 当前版本：v2.2.2 / versionCode 2220。
+- 升级基线：上一公开发布版为 v2.2.0；v2.2.1 为内部测试版（未发布），变更已并入本版。
+- 兼容层：`main.dex` 为 100,172 B / `55703d62…`（v2.2.0 为 99,840 B / `5e342a66…`）。
+  旧 dex 在面板显示“旧版注入”，可原地升级，原版备份保留；对照见 [version-compat.md](docs/version-compat.md)。
 - `updateJson` 指向仓库 `main` 分支的 `update.json`（Magisk 要求绝对 URL，相对路径拉不到）。
 - `update.json` 按 Magisk 更新格式写：`version` / `versionCode` / `zipUrl` / `changelog`；
   `zipUrl` 指向对应 tag 的 GitHub Release 资产，发版时自动更新。`changelog` 指向

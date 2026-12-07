@@ -364,9 +364,9 @@
   注意：本机 user0 FUSE 设备的 minor 均 <256（0:235/0:150/0:226），真机重建成功验证的是
   重建链路与分类/日志；minor≥256 的解码分支由单测/fixture 与 user999（0:428）真实挂载交叉校验覆盖。
 - **版本**：`v2.2.2` / `versionCode 2220`；`main.dex` 为 100,172 B / `55703d62…`
-  （**相对上一公开版 v2.2.0** 由 99,840 B / `5e342a66…` 更新；内部测试版 v2.2.1 首次启用）。
-  从 v2.2.0 直接升到 v2.2.2 即可，旧 dex 显示 `patched-legacy`（「旧版注入」）可一键升级，
-  逻辑与以往一致。版本/dex 对照见 [docs/version-compat.md](docs/version-compat.md)。
+  （上一公开版 v2.2.0 为 99,840 B / `5e342a66…`；内部测试版 v2.2.1 首次更新）。
+  旧 dex 显示 `patched-legacy`（旧版注入），可原地升级；对照见
+  [docs/version-compat.md](docs/version-compat.md)。
 
 ## 兼容与边界
 
