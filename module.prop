@@ -1,7 +1,7 @@
 id=si-mount-fix
 name=Storage Isolation 兼容与挂载
-version=v2.2.3
-versionCode=2230
+version=v2.2.4
+versionCode=2240
 siPatchModule=zygisk-storage-isolation
 siPatchTarget=main.dex
 siPatchVersion=v29.0.1

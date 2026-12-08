@@ -376,6 +376,25 @@
 - **验证方式**：① 静态：三套解码器（baksmali/androguard/jadx）+ 运行时 harness（ART DexClassLoader 反射调用 q0.k/r.f/q0.l/r.c/r.d/q0.h/r.n，含 SD/UUID 假卷、owner 行、缩略图 pre 矩阵；round1 复审后补 r.c 外置/fallback 与 r.d 外置 fd 的 e2e A/B）；② 构建：baksmali→smali 组装 115 类 101,308 B，回读逐指令一致、115/115 类加载；③ 多轮独立静态审阅（review r1/r1b/r2/r2b/r3/r3b，见 si-issue1/reports/）；④ A17 真机多轮（OnePlus PJZ110 / Android 17 / SI v29.0.1）：最终包安装+连续 4 次重启开机守护均自动 `mode=event reason=ok` 无 `launch_failed`；SI 隔离应用仅授权 DCIM 时 DCIMGrid-fullprobe `open=60/60、direct=9/9、query=92/151`（撤销 DCIM 授权时为 0/0，证明 allow/deny 两侧）；guard=1/log/0 的 A/B 与 SI dex 注入回滚/升级链实测；灰测基础 PASS=33/WARN=0/FAIL=0。
 - **版本**：`v2.2.3` / `versionCode 2230`；`main.dex` 101,308 B / `791d8433…`（v2.2.2 为 100,172 B / `55703d62…`，可原地升级）。
 
+## v2.2.4（versionCode 2240）：实验性多开/分身隔离支持
+
+- **问题**：部分 ROM 的多开/分身应用运行在独立用户下，但进程看到的存储根仍是机主空间
+  （`/storage/emulated/0`）；SI 默认按 uid 推算用户号，把沙箱挂到 `/storage/emulated/<用户>`，
+  分身进程读不到，隔离不生效。列表层则是较新系统移除了 `IUserManager` 的多参 `getUsers`，
+  SI 服务端调用失败后只列出机主用户，分身应用不出现在 SI 应用列表里。
+- **实现（实验性，默认关闭）**：WebUI「实验性功能」新增开关；只对当前适配的 SI 两个核心文件
+  做极少量字节修改——server dex 改 1 个字节并同步头部 checksum/signature（仅 SDK 37），
+  daemon 加一条“仅用户号 999 映射为 0”的条件分支（复用 BIND_NOW 下不可达的 PLT0 入口前
+  16 字节作为代码洞）。先备份、`chattr +i`、重启 SI 生效；关闭时还原并重启 SI。
+  开机 `service.sh` 后台 `ensure` 自动对齐，门禁失效时自动关闭还原；`uninstall.sh` 先还原。
+- **门禁**：Android 15/16/17；增强模块 v29.0.1（versionCode 89）；SI 服务端/守护文件大小与
+  sha256 精确匹配；除机主与分身用户外没有其它用户。任一不符拒绝开启、不修改文件。
+- **验证方式**：设备机制验证——列表出现机主与分身两条条目；分身实例 `/storage/emulated/0`
+  mountinfo 指向分身自己的沙箱、可写入；机主挂载与写入落点无变化；`chattr +i` 后重启 SI
+  补丁保持；还原后回到原版哈希。脚本每次打/还原后回读 sha256 校验，失败自动回滚。
+- **版本**：`v2.2.4` / `versionCode 2240`；`main.dex` 不变（101,308 B / `791d8433…`），
+  默认行为不变。
+
 ## 兼容与边界
 
 - Android 13~17、Magisk/KernelSU、FUSE 存储；

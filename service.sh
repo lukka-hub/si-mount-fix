@@ -199,6 +199,14 @@ fi
 # logcat 这行是现场判断“KSU 到底有没有执行 service.sh”的入口，必须保留（S7 另写 daemon.log）。
 log -t si-mount-fix "service.sh start"
 write_boot_context
+# 多开支持（实验性）：开机后台对齐 SI 核心补丁；失败只记日志，不阻塞守护启动。
+if [ -r "$MODDIR/scripts/si-multiapp.sh" ]; then
+  if command -v setsid >/dev/null 2>&1; then
+    setsid sh "$MODDIR/scripts/si-multiapp.sh" ensure --boot >>"$DATA/multiapp.log" 2>&1 </dev/null &
+  else
+    nohup sh "$MODDIR/scripts/si-multiapp.sh" ensure --boot >>"$DATA/multiapp.log" 2>&1 </dev/null &
+  fi
+fi
 set_prop_desc "已守护 · 启动中"
 start_supervisor
 

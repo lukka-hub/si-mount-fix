@@ -59,6 +59,13 @@ if [ "$SI_TEST" != 1 ]; then
   done
 fi
 
+# 多开支持（实验性）若处于开启状态，先还原 SI 核心文件并重启 SI，避免卸载后
+# 留下不可变且被改写的 SI 文件（之后再装 SI 会失败）。失败不阻断卸载。
+MULTIAPP_SCRIPT=$MOD/scripts/si-multiapp.sh
+if [ -f "$MULTIAPP_SCRIPT" ] && [ -f "$DATA/multiapp.state" ]; then
+  SI_DATA="$DATA" sh "$MULTIAPP_SCRIPT" restore --force >/dev/null 2>&1 || true
+fi
+
 # 卸载不自动恢复 main.dex：只要 patch-backup 里存在 main.dex.* 备份，就只保留该目录，
 # 其余数据照旧删除，并打印备份路径。保留不依赖校验工具是否可用（保守处理）。
 PATCH_SCRIPT=$MOD/scripts/si-patch.sh

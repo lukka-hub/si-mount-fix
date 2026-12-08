@@ -239,7 +239,7 @@ done
 
 FILES="module.prop README.md CHANGELOG.md LICENSE service.sh action.sh uninstall.sh"
 FILES="$FILES scripts/si-mount-eventd.sh scripts/fix-si-mounts.sh scripts/supervisor.sh"
-FILES="$FILES scripts/restart.sh scripts/list-apps.sh scripts/result.sh scripts/si-patch.sh"
+FILES="$FILES scripts/restart.sh scripts/list-apps.sh scripts/result.sh scripts/si-patch.sh scripts/si-multiapp.sh"
 FILES="$FILES webroot/index.html $UB $US $PATCH_ASSET"
 for f in $FILES; do
   [ -f "$f" ] || die "缺少必需的打包文件：$f"

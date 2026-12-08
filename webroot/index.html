@@ -173,6 +173,15 @@ code{font-family:var(--mono);font-size:11px;background:var(--line2);color:var(--
 .exp-card .hint{margin-bottom:10px}
 .exp-card .hint code{font-family:var(--mono);font-size:11.5px}
 .exp-card .muted.small{margin-top:8px}
+/* 实验性功能第二项：多开/分身应用隔离支持 */
+.exp-divider{border-top:1px dashed var(--line);margin:16px 0 12px}
+.exp-row .exp-pill-auto{margin-left:auto}
+.multi-app .switch-row{padding-bottom:6px}
+.multi-app .row-actions{margin-top:10px}
+.multi-app .row-actions .btn.tiny{min-width:0}
+@media (max-width:359px){
+  .multi-app .switch-row span{font-size:13px}
+}
 .btn-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
 .row-actions .act-btn{flex:1 1 120px}
 #patchDetail{margin-top:12px;padding-top:9px;border-top:1px dashed var(--line);font-size:11.5px;line-height:1.55;overflow-wrap:anywhere}
@@ -310,6 +319,45 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     <div class="muted small" id="expFoot">默认不启用；只写 <code>zygisk-storage-isolation/zygisk/*.so</code>，
       保留原版备份（后缀 <code>.sieof-orig</code>），可随时还原。</div>
     <div id="expResult" class="result" role="status" aria-live="polite" hidden></div>
+    <div class="exp-divider" role="presentation"></div>
+    <div class="multi-app" id="multiAppItem">
+      <div class="exp-row">
+        <span class="exp-tag">灰度</span>
+        <span class="exp-title">为多开/分身应用提供隔离支持</span>
+        <span class="pill exp-pill-auto" id="multiAppPill">未检查</span>
+      </div>
+      <div class="hint neutral" id="multiAppIntro">
+        部分 ROM 的多开/分身应用运行在独立用户下，但进程看到的存储根仍是机主空间；
+        SI 默认按进程所属用户号推算挂载点，分身进程可能因此读不到隔离后的目录。
+        本功能开启后仅对<strong>当前适配的</strong> SI 核心文件做极少量字节修改：
+        让分身用户出现在 SI 列表里，并把分身用户的挂载目标指向机主空间；
+        <strong>不修改 SI 配置，也不修改 <code>main.dex</code></strong>。
+        <br><strong>实验性功能</strong>：只有系统版本、增强模块版本、SI 服务端与守护文件全部匹配，
+        且设备上没有其它用户（工作资料/多用户）时才会生效，否则开关不可用。
+        开启/关闭会重启 SI，隔离会短暂中断；文件会先备份，随时可以关闭还原。
+      </div>
+      <div class="hint warn" id="multiAppHint" role="status" aria-live="polite" hidden></div>
+      <div class="kv" id="multiAppKv"></div>
+      <label class="switch-row">
+        <span id="multiAppSwitchLabel">启用多开/分身隔离支持</span>
+        <input type="checkbox" id="multiAppSwitch" role="switch"
+          aria-describedby="multiAppIntro multiAppHint" disabled><i aria-hidden="true"></i>
+      </label>
+      <div class="row-actions">
+        <button type="button" class="btn tiny ghost" id="btnMultiAppCheck" disabled>重新检查</button>
+      </div>
+      <div id="multiAppConfirm" class="result warn" role="alert" hidden>
+        <div class="r-title" id="multiAppConfirmTitle"></div>
+        <div class="r-body" id="multiAppConfirmBody"></div>
+        <div class="btn-grid">
+          <button type="button" class="btn primary act-btn" id="btnMultiAppConfirmGo">确认执行</button>
+          <button type="button" class="btn ghost act-btn" id="btnMultiAppConfirmCancel">取消</button>
+        </div>
+      </div>
+      <div id="multiAppResult" class="result" role="status" aria-live="polite" hidden></div>
+      <div class="muted small" id="multiAppFoot">默认关闭；开启/关闭期间会重启 SI，隔离短暂中断。
+        完成后建议用多开/分身应用实际读写一次，确认隔离行为符合预期。</div>
+    </div>
   </div>
 </details>
 
@@ -463,6 +511,7 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
   P.restart = P.mod + '/scripts/restart.sh';
   P.list = P.mod + '/scripts/list-apps.sh';
   P.patch = P.mod + '/scripts/si-patch.sh';
+  P.multiapp = P.mod + '/scripts/si-multiapp.sh';
 
   var POLL_MS = 8000;
   var CMD_TIMEOUT = 35000;
@@ -470,6 +519,8 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
   var FIX_TIMEOUT = 30000;
   var RESTART_TIMEOUT = 10000;
   var PATCH_ACTION_TIMEOUT = 10000;
+  var MULTIAPP_ACTION_TIMEOUT = 60000;  /* 开/关会重启 SI：留足 stop+start 的最坏耗时 */
+  var MULTIAPP_CONFIRM_TTL = 12000;     /* 二次确认的有效期（毫秒） */
   var PATCH_CACHE_TTL = 30000;
   var BG_POLL_MS = 300;
   var BRIDGE_FAIL_LIMIT = 3;   /* 连续失败 N 次：桥接判定失效，回落只读快照 */
@@ -916,7 +967,10 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     patchMarked: false, patchMarkedKey: '', patchConfirm: null, patchConfirmTimer: null,
     patchCache: null, patchCheckMs: 0, patchCheckTimedOut: false, patchCheckSource: '',
     /* 实验性：companion 空转修复（灰度，默认收起） */
-    so: null, soError: '', soPending: false, soBusy: false, soOpen: false, soQueued: false
+    so: null, soError: '', soPending: false, soBusy: false, soOpen: false, soQueued: false,
+    /* 实验性：多开/分身应用隔离支持（灰度，默认关闭） */
+    multiApp: null, multiAppError: '', multiAppPending: false, multiAppBusy: false,
+    multiAppQueued: false, multiAppConfirm: null, multiAppConfirmTimer: null
   };
 
   /* 一条命令同时取：uid（判断有没有 root）、文件是否存在/多大（区分空文件/没文件）、
@@ -2360,6 +2414,345 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     });
   }
 
+  /* ============================================================
+     实验性：多开/分身应用隔离支持（灰度，默认关闭）
+     后端：scripts/si-multiapp.sh check|apply|restore，输出 KEY=VALUE。
+     与 companion 项各自独立：状态/渲染/动作互不覆盖，展开卡片时并行刷新。
+     ============================================================ */
+  var MULTIAPP_STATE_LABEL = {
+    off: '默认关闭（未修改）',
+    on: '已开启',
+    partial: '需对齐（部分生效）',
+    unsupported: '当前环境不支持',
+    unknown: '状态未知'
+  };
+  var MULTIAPP_RUNTIME_LABEL = {
+    current: '已生效',
+    stale: '待重启 SI',
+    down: 'SI 未运行',
+    unknown: '未知'
+  };
+  var MULTIAPP_FILE_LABEL = {
+    original: '原版',
+    patched: '已修改',
+    unknown: '未知',
+    'n/a': '不适用'
+  };
+  /* 状态读取代次：动作开始时 ++，用于丢弃动作前发出的 check 回包（与 companion 同理） */
+  var multiAppSeq = 0;
+
+  function multiAppChecked(s) {
+    if (!s) { return false; }
+    if (String(s.MULTIAPP_STATE || '') === 'on') { return true; }
+    return String(s.MULTIAPP_STATE || '') === 'partial' &&
+      String(s.MULTIAPP_APPLIED || '') === '1';
+  }
+
+  /* 老模块没有该脚本：按协议输出 unknown / fail，前端优雅降级而不是报「命令不存在」 */
+  function multiAppCmd(sub) {
+    var s = shq(P.multiapp);
+    if (sub === 'check') {
+      return 'if [ -r ' + s + ' ]; then sh ' + s + ' check; ' +
+        'else echo MULTIAPP_STATE=unknown; ' +
+        'echo MULTIAPP_MSG=未找到多开支持脚本（模块可能较旧）; fi';
+    }
+    return 'if [ -r ' + s + ' ]; then sh ' + s + ' ' + sub + '; ' +
+      'else echo MULTIAPP_RESULT=fail; ' +
+      'echo MULTIAPP_MSG=未找到多开支持脚本（模块可能较旧）; fi';
+  }
+
+  function showMultiAppResult(title, body, tone) {
+    var el = $('multiAppResult');
+    if (!el) { return; }
+    if (!title && !body) { el.hidden = true; el.innerHTML = ''; return; }
+    el.className = 'result' + (tone ? ' ' + tone : '');
+    el.innerHTML = '<div class="r-title">' + esc(title) + '</div>' +
+      (body ? '<div class="r-body">' + esc(body).replace(/\n/g, '<br>') + '</div>' : '');
+    el.hidden = false;
+  }
+
+  function renderMultiApp() {
+    var item = $('multiAppItem');
+    if (!item) { return; }
+    var s = state.multiApp, err = state.multiAppError;
+    var st = s ? String(s.MULTIAPP_STATE || '') : '';
+    var busy = state.multiAppPending || state.multiAppBusy;
+
+    var pill = $('multiAppPill');
+    if (pill) {
+      if (state.multiAppPending && !s) {
+        pill.textContent = '检查中'; pill.className = 'pill info';
+      } else if (err) {
+        pill.textContent = '读取失败'; pill.className = 'pill bad';
+      } else if (!s) {
+        pill.textContent = '未检查'; pill.className = 'pill';
+      } else if (st === 'on') {
+        pill.textContent = '已开启'; pill.className = 'pill good';
+      } else if (st === 'partial') {
+        pill.textContent = '待对齐'; pill.className = 'pill warn';
+      } else if (st === 'off') {
+        pill.textContent = '默认关闭'; pill.className = 'pill';
+      } else if (st === 'unsupported') {
+        pill.textContent = '不可用'; pill.className = 'pill warn';
+      } else {
+        pill.textContent = '未知'; pill.className = 'pill warn';
+      }
+    }
+
+    var kv = [];
+    if (err) {
+      kv.push(soRow('读取', esc(err)));
+    } else if (s) {
+      kv.push(soRow('状态', esc(MULTIAPP_STATE_LABEL[st] || st || '未知')));
+      if (s.MULTIAPP_RUNTIME) {
+        kv.push(soRow('运行时', esc(MULTIAPP_RUNTIME_LABEL[s.MULTIAPP_RUNTIME] || s.MULTIAPP_RUNTIME)));
+      }
+      if (s.MULTIAPP_SERVER && s.MULTIAPP_SERVER !== 'n/a') {
+        kv.push(soRow('SI 服务端', esc(MULTIAPP_FILE_LABEL[s.MULTIAPP_SERVER] || s.MULTIAPP_SERVER)));
+      }
+      if (s.MULTIAPP_DAEMON) {
+        kv.push(soRow('SI 守护', esc(MULTIAPP_FILE_LABEL[s.MULTIAPP_DAEMON] || s.MULTIAPP_DAEMON)));
+      }
+      if (/^[0-9]+$/.test(String(s.MULTIAPP_SDK || ''))) {
+        kv.push(soRow('系统 SDK', esc(String(s.MULTIAPP_SDK))));
+      }
+    } else {
+      kv.push(soRow('状态', '点「重新检查」读取'));
+    }
+    var kvEl = $('multiAppKv');
+    if (kvEl) {
+      kvEl.innerHTML = kv.join('');
+      kvEl.setAttribute('aria-busy', busy ? 'true' : 'false');
+    }
+
+    /* 失败/不可用原因：脚本给的 MULTIAPP_MSG 原样展示（换行压平） */
+    var msg = s ? String(s.MULTIAPP_MSG || '') : '';
+    var hint = $('multiAppHint');
+    if (hint) {
+      if (msg) {
+        hint.textContent = msg;
+        hint.hidden = false;
+      } else {
+        hint.hidden = true;
+        hint.textContent = '';
+      }
+    }
+
+    var canUse = !!BR.ok && !state.multiAppPending && !state.multiAppBusy &&
+      !state.multiAppConfirm && !!s && !err &&
+      st !== 'unsupported' && st !== 'unknown';
+    var sw = $('multiAppSwitch');
+    if (sw) {
+      sw.checked = multiAppChecked(s);
+      sw.disabled = !canUse;
+      sw.setAttribute('aria-busy', busy ? 'true' : 'false');
+    }
+    var checkBtn = $('btnMultiAppCheck');
+    if (checkBtn) {
+      checkBtn.disabled = !BR.ok || state.multiAppPending || state.multiAppBusy ||
+        !!state.multiAppConfirm;
+    }
+
+    var cf = $('multiAppConfirm');
+    if (cf) {
+      if (state.multiAppConfirm) {
+        var act = state.multiAppConfirm;
+        $('multiAppConfirmTitle').textContent = act === 'restore'
+          ? '确认关闭多开支持？' : '确认开启多开支持？';
+        $('multiAppConfirmBody').textContent = act === 'restore'
+          ? '将还原 SI 原始文件并重启 SI，隔离会中断数秒。只有在倒计时内再次确认才会执行。'
+          : '将先备份并修改当前适配的 SI 核心文件，然后重启 SI；隔离会中断数秒，失败会自动回滚。'
+            + '只有在倒计时内再次确认才会执行。';
+        $('btnMultiAppConfirmGo').textContent = act === 'restore' ? '确认关闭' : '确认开启';
+        cf.hidden = false;
+      } else {
+        cf.hidden = true;
+      }
+    }
+  }
+
+  function clearMultiAppConfirm() {
+    if (state.multiAppConfirmTimer) {
+      clearTimeout(state.multiAppConfirmTimer);
+      state.multiAppConfirmTimer = null;
+    }
+    state.multiAppConfirm = null;
+  }
+
+  function checkMultiApp() {
+    if (!BR.ok) {
+      state.multiApp = null;
+      state.multiAppError = '未连接 WebUI 桥接（需要 root）';
+      renderMultiApp();
+      return Promise.resolve();
+    }
+    /* 动作进行中不并发读状态：只记一个排队标记，动作结束后统一查一次 */
+    if (state.multiAppBusy) {
+      state.multiAppQueued = true;
+      return Promise.resolve();
+    }
+    if (state.multiAppPending) { return Promise.resolve(); }
+    var seq = ++multiAppSeq;
+    state.multiAppPending = true;
+    state.multiAppError = '';
+    renderMultiApp();
+    function finish() {
+      if (seq !== multiAppSeq) { return; }          /* 过期回包直接丢弃 */
+      state.multiAppPending = false;
+      renderMultiApp();
+      if (state.multiAppQueued) { state.multiAppQueued = false; checkMultiApp(); }
+    }
+    return runBg(multiAppCmd('check'), { timeoutMs: 15000 }).then(function (res) {
+      if (seq !== multiAppSeq) { return; }
+      if (res && res.timedOut && res.rc === null) {
+        state.multiApp = null;
+        state.multiAppError = '读取超时';
+      } else if (res && res.spawnError) {
+        state.multiApp = null;
+        state.multiAppError = '启动失败：' + res.spawnError;
+      } else {
+        var kv = parseKvText(res && res.out);
+        if (!kv.MULTIAPP_STATE) {
+          /* 读不到就清空，避免用旧状态误放开开关 */
+          state.multiApp = null;
+          state.multiAppError = '无法解析状态输出' +
+            (res && res.rc ? '（退出码 ' + res.rc + '）' : '');
+        } else {
+          state.multiApp = kv;
+        }
+      }
+      finish();
+    }, function (err) {
+      if (seq !== multiAppSeq) { return; }
+      state.multiApp = null;
+      state.multiAppError = String(err && err.message ? err.message : err);
+      finish();
+    });
+  }
+
+  /* 开关只是「请求」：先弹二次确认，确认后才真正改文件（避免误触重启 SI） */
+  function requestMultiAppToggle() {
+    var sw = $('multiAppSwitch');
+    if (!sw) { return; }
+    renderMultiApp();          /* 未确认前把开关视觉拉回真实状态 */
+    if (state.multiAppBusy) {
+      showMultiAppResult('请稍候', '另一个多开支持操作正在进行，完成后再试。', 'warn');
+      return;
+    }
+    var s = state.multiApp;
+    var st = s ? String(s.MULTIAPP_STATE || '') : '';
+    if (!BR.ok || !s || state.multiAppPending || state.multiAppError ||
+        st === 'unsupported' || st === 'unknown') {
+      return;                  /* 开关本应禁用，这里兜底不动作 */
+    }
+    var action = multiAppChecked(s) ? 'restore' : 'apply';
+    clearMultiAppConfirm();
+    state.multiAppConfirm = action;
+    state.multiAppConfirmTimer = setTimeout(function () {
+      state.multiAppConfirmTimer = null;
+      if (state.multiAppConfirm === action) {
+        state.multiAppConfirm = null;
+        renderMultiApp();
+        toast('已取消（超时未确认）');
+      }
+    }, MULTIAPP_CONFIRM_TTL);
+    renderMultiApp();
+    var go = $('btnMultiAppConfirmGo');
+    if (go) { try { go.focus(); } catch (e) { /* 焦点失败忽略 */ } }
+    showMultiAppResult('等待确认',
+      action === 'restore'
+        ? '确认后将还原 SI 原版文件并重启 SI。'
+        : '确认后将备份、修改 SI 核心文件并重启 SI。',
+      '');
+  }
+
+  function cancelMultiAppConfirm() {
+    if (!state.multiAppConfirm) { return; }
+    clearMultiAppConfirm();
+    showMultiAppResult('', '', null);
+    renderMultiApp();
+    var sw = $('multiAppSwitch');
+    if (sw) { try { sw.focus(); } catch (e) { /* 焦点失败忽略 */ } }
+  }
+
+  function confirmMultiAppToggle() {
+    var action = state.multiAppConfirm;
+    if (!action) { return; }
+    clearMultiAppConfirm();
+    runMultiAppAction(action);
+  }
+
+  function runMultiAppAction(action) {
+    if (!BR.ok) {
+      showMultiAppResult('无法执行', '未连接 WebUI 桥接，需要 root 权限。', 'bad');
+      return;
+    }
+    if (state.multiAppBusy) { return; }
+    var s = state.multiApp;
+    var st = s ? String(s.MULTIAPP_STATE || '') : '';
+    if (!s || st === 'unsupported' || st === 'unknown') {
+      showMultiAppResult('无法执行',
+        (s && s.MULTIAPP_MSG) || '当前状态不支持该操作，请先点「重新检查」。', 'warn');
+      return;
+    }
+    state.multiAppBusy = true;
+    state.multiAppQueued = false;
+    state.multiAppPending = false;
+    multiAppSeq++;             /* 作废在途 check，防止旧回包覆盖动作后的状态 */
+    clearMultiAppConfirm();
+    renderMultiApp();
+    var verb = action === 'restore' ? '关闭' : '开启';
+    showMultiAppResult('正在' + verb + '多开支持…',
+      '正在备份/修改 SI 核心文件并重启 SI（隔离会短暂中断），请稍候。', '');
+    var progAt = 0;          /* 进度文案节流：aria-live 区域不要每 500ms 都变 */
+    runBg(multiAppCmd(action), {
+      timeoutMs: MULTIAPP_ACTION_TIMEOUT,
+      onProgress: function (ms) {
+        if (ms - progAt < 2000) { return; }
+        progAt = ms;
+        showMultiAppResult('正在' + verb + '多开支持…',
+          '后台执行中 · 已运行 ' + (ms / 1000).toFixed(1) + ' 秒（会重启 SI，隔离短暂中断）', '');
+      }
+    }).then(function (res) {
+      state.multiAppBusy = false;
+      state.multiAppQueued = false;
+      var kv = parseKvText(res && res.out);
+      var msg = String(kv.MULTIAPP_MSG || '');
+      if (res && res.timedOut && res.rc === null) {
+        showMultiAppResult('结果未知', '执行超时；请点「重新检查」确认状态后再操作。', 'warn');
+      } else if (res && res.spawnError) {
+        showMultiAppResult('启动失败', res.spawnError, 'bad');
+      } else if (kv.MULTIAPP_RESULT === 'busy') {
+        showMultiAppResult('请稍候', msg || '另一个操作正在进行，请稍后再试。', 'warn');
+      } else if (res && res.rc !== 0) {
+        showMultiAppResult(verb + '失败',
+          (msg || '退出码 ' + res.rc) + '；模块会尽力回滚，请点「重新检查」确认当前状态。',
+          'bad');
+      } else if (kv.MULTIAPP_RESULT === 'ok') {
+        showMultiAppResult(action === 'restore' ? '已关闭多开支持' : '已开启多开支持',
+          msg || (action === 'restore'
+            ? 'SI 已还原为原版并重启。'
+            : '补丁已写入并重启 SI，可用分身应用验证隔离效果。'), 'good');
+        /* 动作输出里已带最新状态（脚本 ok 后会追加 check 键值），先乐观生效再复核 */
+        if (kv.MULTIAPP_STATE) {
+          state.multiApp = kv;
+          state.multiAppError = '';
+          renderMultiApp();
+        }
+      } else {
+        showMultiAppResult('结果未知', msg || '没有拿到明确结果；请点「重新检查」确认当前状态。', 'warn');
+      }
+      return checkMultiApp();
+    }, function (err) {
+      state.multiAppBusy = false;
+      state.multiAppQueued = false;
+      showMultiAppResult(verb + '失败',
+        String(err && err.message ? err.message : err) +
+        '；请点「重新检查」确认当前状态。', 'bad');
+      return checkMultiApp();
+    });
+  }
+
   function runPatchAction(action) {
     if (patchBusy()) {
       showPatchResult('请稍候', '另一个补丁操作正在进行，完成后再试。', 'warn');
@@ -3292,7 +3685,7 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     $('btnPatchForce').addEventListener('click', function () { armPatchAction('force'); });
     $('btnPatchConfirmGo').addEventListener('click', confirmPatchAction);
     $('btnPatchConfirmCancel').addEventListener('click', cancelPatchConfirm);
-    /* 实验性功能：灰度入口 + companion 空转修复 */
+    /* 实验性功能：灰度入口 + companion 空转修复 + 多开/分身隔离支持 */
     $('btnExp').addEventListener('click', function () {
       var card = $('expCard');
       var open = card.hidden;
@@ -3300,12 +3693,26 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       if (open) { card.open = true; }   /* 一步展开，不用再点一次 summary */
       this.setAttribute('aria-expanded', open ? 'true' : 'false');
       state.soOpen = open;
-      if (open) { checkSo(); }
+      /* 两项状态并行刷新：各自独立渲染，互不覆盖 */
+      if (open) { checkSo(); checkMultiApp(); }
+      else { cancelMultiAppConfirm(); }
     });
     $('btnSoCheck').addEventListener('click', function () { checkSo(); });
     $('btnSoApply').addEventListener('click', function () { runSoAction('apply'); });
     $('btnSoRestore').addEventListener('click', function () { runSoAction('restore'); });
     renderExp();
+    /* 多开/分身隔离支持：开关 → 二次确认 → apply/restore，状态独立渲染 */
+    $('multiAppSwitch').addEventListener('change', requestMultiAppToggle);
+    $('btnMultiAppCheck').addEventListener('click', function () { checkMultiApp(); });
+    $('btnMultiAppConfirmGo').addEventListener('click', confirmMultiAppToggle);
+    $('btnMultiAppConfirmCancel').addEventListener('click', cancelMultiAppConfirm);
+    document.addEventListener('keydown', function (e) {
+      var key = e.key || '';
+      if ((key === 'Escape' || key === 'Esc' || e.keyCode === 27) && state.multiAppConfirm) {
+        cancelMultiAppConfirm();
+      }
+    });
+    renderMultiApp();
     $('btnRestart').addEventListener('click', function () {
       if (this.getAttribute('data-armed') === '1') {
         this.removeAttribute('data-armed');

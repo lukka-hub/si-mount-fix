@@ -1,13 +1,13 @@
 #!/system/bin/sh
-# si-mount-fix v2.2.3 灰测脚本（设备侧，root）
+# si-mount-fix 灰测脚本（设备侧，root）
 #
-# 用途：在真机安装 v2.2.3 模块并重启后，验证本次「沙箱重建解码修复 + 僵死分类修正
+# 用途：在真机安装模块并重启后，验证本次「沙箱重建解码修复 + 僵死分类修正
 # + 日志去重」是否生效。基础模式全部只读；只有显式 --full 才会做侵入性自愈测试：
 # 会 kill MediaProvider（系统会自动拉起并重挂 FUSE），并可能在失败退避到期后手动
 # 执行一次本模块的修复脚本 fix-si-mounts.sh（会真实补挂载/写模块状态），执行前二次确认。
 #
 # 用法（root shell / MT 终端 / KsuWebUI 都行）：
-#   sh /sdcard/Download/DSH-Go/si-mount-fix-v2.2.3/gray-test.sh
+#   sh /sdcard/Download/DSH-Go/si-mount-fix-<version>/gray-test.sh
 #   sh .../gray-test.sh --full            # 受控实验：kill MediaProvider，可能手动跑一次模块修复
 #   sh .../gray-test.sh --watch 120       # 运行观察时长（默认 60 秒）
 #   sh .../gray-test.sh --no-confirm      # --full 时跳过交互确认（自动化用，谨慎）
@@ -113,7 +113,7 @@ mkdir -p "$OUT" 2>/dev/null || { echo "无法写报告目录 $OUT（先确认 /s
 : > "$CONSOLE" 2>/dev/null
 log() { _out "$*"; }
 
-log "# si-mount-fix v2.2.3 灰测"
+log "# si-mount-fix 灰测"
 log "时间：$(date '+%Y-%m-%d %H:%M:%S %Z')"
 log "设备：$(getprop ro.product.brand 2>/dev/null) $(getprop ro.product.model 2>/dev/null) / Android $(getprop ro.build.version.release 2>/dev/null) (SDK $(getprop ro.build.version.sdk 2>/dev/null))"
 log "脚本目录：$HERE"
@@ -256,13 +256,13 @@ EOS
     fi
   done
 else
-  bad "无法从 $FIX 提取 dev_of_path（模块不是 v2.2.3？）"
+  bad "无法从 $FIX 提取 dev_of_path（当前模块 ${MVER:-?} 不含该函数？）"
 fi
 rm -rf "$TD" 2>/dev/null
 
 # ---------- 4) 静态检查：新分类/新日志/去重代码在位 ----------
 log ""
-log "## 4. v2.2.3 行为代码在位（静态）"
+log "## 4. 行为代码在位（静态）"
 grep -q 'sandbox_overlay' "$FIX" && ok "fix：存在 sandbox_overlay 分类" || bad "fix：缺少 sandbox_overlay 分类"
 grep -q 'T0R\[TN\]' "$FIX" && ok "fix：awk 记录每层 dev/root（同源叠层判据）" || bad "fix：缺少每层 dev/root 记录"
 grep -q '_ssig="$_skind|$_spkg|$_spid|$_suid|$_sns"' "$EVENTD" && ok "eventd：持续状态按 kind|pkg|pid|uid|ns 去重" || bad "eventd：缺少签名去重"
@@ -489,7 +489,7 @@ else
   log "灰测结果：FAIL（把整个报告目录发回：$OUT）"
 fi
 {
-  echo "# si-mount-fix v2.2.3 灰测报告"
+  echo "# si-mount-fix $MVER 灰测报告"
   echo
   echo "- 时间：$(date '+%Y-%m-%d %H:%M:%S')"
   echo "- 设备：$(getprop ro.product.brand) $(getprop ro.product.model) / Android $(getprop ro.build.version.release)"
