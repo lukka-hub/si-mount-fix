@@ -715,7 +715,7 @@ else
 fi
 _pc=$(sh "$MOD/scripts/si-patch.sh" check 2>/dev/null)
 for _k in STATE SI_MATCH BACKUP_OK PENDING_REBOOT SI_VERSION SI_VERSION_CODE; do
-    _v=$(printf '%s\n' "$_pc" | sed -n "s/^$_k=//p" | head -1)
+    _v=$(printf '%s' "$_pc" | sed -n "s/^$_k=//p" | head -1)
     echo "$_k=${_v:-?}"
 done
 [ -f "$DATA/patch-pending-reboot" ] && echo "pending_reboot_file=$(cat "$DATA/patch-pending-reboot" 2>/dev/null)"

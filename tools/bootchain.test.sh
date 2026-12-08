@@ -75,7 +75,7 @@ reset_case() {   # 每个用例一个干净的 DATA/状态
   rm -f "$MOD/scripts/supervisor.sh"
 }
 spawn_sleep() {   # 起一个真进程（cmdline 不含 eventd/supervisor），echo pid
-  /bin/sleep 300 >/dev/null 2>&1 </dev/null &
+  /bin/sleep 300 >/dev/null 2>&1 &
   _pid=$!
   printf '%s\n' "$_pid" >> "$PIDS_FILE"
   printf '%s\n' "$_pid"
