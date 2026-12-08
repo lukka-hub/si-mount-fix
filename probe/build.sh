@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the clone/分身 isolation probe APK from probe/src.
 # Keeps the original DCIMGrid.apk and the old DCIMGrid-fullprobe.apk untouched;
-# output is DCIMGrid-cloneprobe.apk (versionCode 4 / 1.4-cloneprobe).
+# output is DCIMGrid-cloneprobe.apk (versionCode 5 / 1.5-cloneprobe).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -21,8 +21,8 @@ KEY_PASS="${KEY_PASS:-android}"
 KS_ALIAS="${KS_ALIAS:-androiddebugkey}"
 EXPECT_SHA256="${EXPECT_SHA256:-14:26:36:32:5C:5B:D2:8D:02:42:2E:7B:83:AC:17:B8:3F:D3:A4:4D:27:CB:0A:04:BA:27:AC:20:AE:D5:9A:ED}"
 
-VERSION_CODE=4
-VERSION_NAME="1.4-cloneprobe"
+VERSION_CODE=5
+VERSION_NAME="1.5-cloneprobe"
 OUT="$ROOT/build-cloneprobe"
 APK="$ROOT/DCIMGrid-cloneprobe.apk"
 
@@ -136,11 +136,11 @@ if ! grep -q "package: name='dev.si.dcimgrid'" "$OUT/badging.txt"; then
     echo "badging: package mismatch" >&2
     exit 1
 fi
-if ! grep -q "versionCode='4'" "$OUT/badging.txt"; then
+if ! grep -q "versionCode='5'" "$OUT/badging.txt"; then
     echo "badging: versionCode mismatch" >&2
     exit 1
 fi
-if ! grep -q "versionName='1.4-cloneprobe'" "$OUT/badging.txt"; then
+if ! grep -q "versionName='1.5-cloneprobe'" "$OUT/badging.txt"; then
     echo "badging: versionName mismatch" >&2
     exit 1
 fi

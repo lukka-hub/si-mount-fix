@@ -42,7 +42,7 @@ jobs:
         run: |
           shellcheck -x -S warning \
             service.sh action.sh uninstall.sh \
-            scripts/*.sh tools/*.sh \
+            scripts/*.sh tools/*.sh tools/clone-diag/clone-diag.sh \
             META-INF/com/google/android/update-binary
 
       # 用 mksh 跑：与真机 /system/bin/sh 一致；/tmp 可写，TMPDIR 显式给出。

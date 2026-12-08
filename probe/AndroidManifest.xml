@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.si.dcimgrid"
-    android:versionCode="4"
-    android:versionName="1.4-cloneprobe">
+    android:versionCode="5"
+    android:versionName="1.5-cloneprobe">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
 
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />

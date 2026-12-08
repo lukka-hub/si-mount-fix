@@ -61,11 +61,19 @@ final class FullProbe {
     private static final long READ_CAP = 2L * 1024L * 1024L;
     private static final Size THUMB_SIZE = new Size(360, 360);
 
-    private static final String[] FULL_COLS = {
+    // MediaStore 真实列名（照 AOSP 常量）：_size（不是 size）、datetaken（不是 date_taken）。
+    // 按 URI 类型拆分：只有 file/去重 URI 有 media_type；Images URI 不接受 media_type 投影/选择。
+    private static final String[] FILES_FULL_COLS = {
             "_id", "_data", "relative_path", "volume_name", "media_type",
             "is_pending", "is_trashed", "owner_package_name", "_display_name",
-            "mime_type", "size", "width", "height", "date_added",
-            "date_taken", "orientation"
+            "mime_type", "_size", "width", "height", "date_added",
+            "datetaken", "orientation"
+    };
+    private static final String[] IMAGES_FULL_COLS = {
+            "_id", "_data", "relative_path", "volume_name",
+            "is_pending", "is_trashed", "owner_package_name", "_display_name",
+            "mime_type", "_size", "width", "height", "date_added",
+            "datetaken", "orientation"
     };
 
     private static final String[] PICK_COLS = {
@@ -433,43 +441,59 @@ final class FullProbe {
         line("TEST|C|begin");
         List<UriDef> uris = new ArrayList<UriDef>();
         uris.add(new UriDef("files-external",
-                MediaStore.Files.getContentUri("external")));
+                MediaStore.Files.getContentUri("external"), false));
         uris.add(new UriDef("files-external-primary",
-                MediaStore.Files.getContentUri("external_primary")));
+                MediaStore.Files.getContentUri("external_primary"), false));
         uris.add(new UriDef("files-volume-external",
-                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)));
+                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), false));
         uris.add(new UriDef("files-volume-external-primary",
-                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)));
+                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), false));
         uris.add(new UriDef("images-external",
-                MediaStore.Images.Media.getContentUri("external")));
+                MediaStore.Images.Media.getContentUri("external"), true));
         uris.add(new UriDef("images-external-primary",
-                MediaStore.Images.Media.getContentUri("external_primary")));
+                MediaStore.Images.Media.getContentUri("external_primary"), true));
         uris.add(new UriDef("images-external-content-uri",
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI));
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true));
 
-        List<Proj> projs = new ArrayList<Proj>();
-        projs.add(new Proj("null", null));
-        projs.add(new Proj("_id", new String[]{"_id"}));
-        projs.add(new Proj("full", FULL_COLS));
+        // 探针自检：用“合法列 + 合法选择”各查一次，把探针自身列名错误先暴露出来
+        // （不参与 SUMMARY 分母，避免把探针 bug 混进 provider 证据）。
+        probeSelfCheck("files", MediaStore.Files.getContentUri("external_primary"),
+                FILES_FULL_COLS, "media_type=1");
+        probeSelfCheck("images", MediaStore.Images.Media.getContentUri("external_primary"),
+                IMAGES_FULL_COLS, "mime_type LIKE 'image/%'");
 
-        List<Sel> sels = new ArrayList<Sel>();
-        sels.add(new Sel("null", null));
-        sels.add(new Sel("rel-dcim", "relative_path LIKE 'DCIM%'"));
-        sels.add(new Sel("media-type-image", "media_type=1"));
-        sels.add(new Sel("data-storage-dcim",
+        List<Sel> selsCommon = new ArrayList<Sel>();
+        selsCommon.add(new Sel("null", null));
+        selsCommon.add(new Sel("rel-dcim", "relative_path LIKE 'DCIM%'"));
+        selsCommon.add(new Sel("data-storage-dcim",
                 "_data LIKE '/storage/emulated/0/DCIM/%'"));
-        sels.add(new Sel("data-null", "_data IS NULL"));
-        sels.add(new Sel("rel-null", "relative_path IS NULL"));
-        sels.add(new Sel("data-mnt-dcim",
+        selsCommon.add(new Sel("data-null", "_data IS NULL"));
+        selsCommon.add(new Sel("rel-null", "relative_path IS NULL"));
+        selsCommon.add(new Sel("data-mnt-dcim",
                 "_data LIKE '/mnt/user/0/emulated/0/DCIM/%'"));
 
-        int combos = uris.size() * projs.size() * sels.size();
-        line("TEST|C|matrix|uris=" + uris.size() + "|projections=" + projs.size()
-                + "|selections=" + sels.size() + "|combos=" + combos
-                + "|maxScan=" + MAX_SCAN);
+        List<Sel> selsFiles = new ArrayList<Sel>(selsCommon);
+        selsFiles.add(new Sel("media-type-image", "media_type=1"));
+
+        List<Sel> selsImages = new ArrayList<Sel>(selsCommon);
+        selsImages.add(new Sel("mime-image", "mime_type LIKE 'image/%'"));
+
+        int combos = 0;
+        for (UriDef ud : uris) {
+            combos += 3 * (ud.image ? selsImages.size() : selsFiles.size());
+        }
+        line("TEST|C|matrix|uris=" + uris.size() + "|projections=3"
+                + "|selections=files:" + selsFiles.size()
+                + ",images:" + selsImages.size()
+                + "|combos=" + combos + "|maxScan=" + MAX_SCAN);
 
         int done = 0;
         for (UriDef ud : uris) {
+            List<Sel> sels = ud.image ? selsImages : selsFiles;
+            List<Proj> projs = new ArrayList<Proj>();
+            projs.add(new Proj("null", null));
+            projs.add(new Proj("_id", new String[]{"_id"}));
+            projs.add(new Proj("full", ud.image ? IMAGES_FULL_COLS : FILES_FULL_COLS));
             for (Proj p : projs) {
                 for (Sel s : sels) {
                     queryOne(ud, p, s);
@@ -483,11 +507,10 @@ final class FullProbe {
         progress("C provider client / bundle");
         providerClientQuery("client-files-dcim",
                 MediaStore.Files.getContentUri("external_primary"),
-                FULL_COLS, "relative_path LIKE 'DCIM%'", "_id DESC");
+                FILES_FULL_COLS, "relative_path LIKE 'DCIM%'", "_id DESC");
         providerClientQuery("client-images-images",
                 MediaStore.Images.Media.getContentUri("external"),
-                new String[]{"_id", "_data", "relative_path"},
-                "media_type=1", "_id DESC");
+                IMAGES_FULL_COLS, null, "_id DESC");
 
         Bundle b1 = new Bundle();
         b1.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "relative_path LIKE ?");
@@ -498,19 +521,65 @@ final class FullProbe {
             b1.putInt(ContentResolver.QUERY_ARG_LIMIT, MAX_SCAN);
         }
         bundleQuery("bundle-files-dcim",
-                MediaStore.Files.getContentUri("external_primary"), FULL_COLS, b1);
+                MediaStore.Files.getContentUri("external_primary"), FILES_FULL_COLS, b1);
 
         Bundle b2 = new Bundle();
-        b2.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "media_type=?");
+        b2.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "mime_type LIKE ?");
         b2.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
-                new String[]{"1"});
+                new String[]{"image/%"});
         if (Build.VERSION.SDK_INT >= 30) {
             b2.putInt(ContentResolver.QUERY_ARG_LIMIT, MAX_SCAN);
         }
         bundleQuery("bundle-images-primary",
                 MediaStore.Images.Media.getContentUri("external_primary"),
-                new String[]{"_id", "_data", "relative_path", "media_type"}, b2);
+                IMAGES_FULL_COLS, b2);
         line("TEST|C|end");
+    }
+
+    // 探针自检：用已知合法列/选择各查一次；失败直接说明是探针自身列名/语法问题。
+    private void probeSelfCheck(String tag, Uri uri, String[] cols, String sel) {
+        int count = -1;
+        boolean ok = false;
+        String err = "none";
+        Cursor c = null;
+        try {
+            c = cr.query(uri, cols, sel, null, null);
+            if (c == null) {
+                err = "cursor=null";
+            } else {
+                ok = true;
+                try {
+                    count = c.getCount();
+                } catch (Throwable t) {
+                    err = "getCount:" + fmt(t);
+                }
+            }
+        } catch (Throwable t) {
+            err = fmt(t);
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        line("TEST|C|selfcheck|tag=" + tag + "|proj=full|sel=" + esc(sel)
+                + "|count=" + count + "|res=" + (ok ? "OK" : "FAIL")
+                + "|self=" + (ok ? "none" : selfError(err)) + "|ex=" + err);
+    }
+
+    // 探针自身错误（非法列名/非法 selection token）与 provider/SI 失败分开标记。
+    private static String selfError(String err) {
+        if (err == null) {
+            return "none";
+        }
+        String e = err.toLowerCase(Locale.US);
+        if (e.contains("invalid column") || e.contains("no such column")
+                || e.contains("invalid token") || e.contains("syntax error")) {
+            return "probe-self";
+        }
+        return "none";
     }
 
     private void queryOne(UriDef ud, Proj p, Sel s) {
@@ -603,6 +672,7 @@ final class FullProbe {
                 + "|rel_null=" + relNull
                 + "|media_types=" + esc(mapString(types))
                 + "|res=" + (returned ? "OK" : "FAIL")
+                + "|self=" + (returned ? "none" : selfError(err))
                 + "|ex=" + err);
     }
 
@@ -692,6 +762,7 @@ final class FullProbe {
         line("TEST|C|client|" + tag + "|uri=" + esc(uri.toString())
                 + "|count=" + count + "|rows=" + rows
                 + "|first=" + esc(first) + "|res=" + (ok ? "OK" : "FAIL")
+                + "|self=" + (ok ? "none" : selfError(err))
                 + "|ex=" + err);
     }
 
@@ -741,6 +812,7 @@ final class FullProbe {
         line("TEST|C|bundle|" + tag + "|uri=" + esc(uri.toString())
                 + "|count=" + count + "|rows=" + rows
                 + "|first=" + esc(first) + "|res=" + (ok ? "OK" : "FAIL")
+                + "|self=" + (ok ? "none" : selfError(err))
                 + "|ex=" + err);
     }
 
@@ -1321,10 +1393,10 @@ final class FullProbe {
     private static final String[] G_MS_COLS = {
             "_id", "_data", "relative_path", "_display_name", "mime_type",
             "_size", "bucket_id", "bucket_display_name", "owner_package_name",
-            "volume_name", "is_pending", "is_trashed", "date_added", "date_taken"
+            "volume_name", "is_pending", "is_trashed", "date_added", "datetaken"
     };
-    // 兼容降级：部分 ROM/被 SI 代理的 MediaProvider 会拒绝 date_taken 等列（Invalid column），
-    // 逐级退回更小的投影，仍记录 count/rows/res 与 dropped 列名。
+    // 兼容降级：真实 ROM 若拒绝 datetaken 等列，逐级退回更小的投影；
+    // 正常路径不应触发（触发会写 RETRY 行，便于发现 ROM 差异）。
     private static final String[] G_MS_COLS_SAFE = {
             "_id", "_data", "relative_path", "_display_name", "mime_type",
             "_size", "bucket_id", "bucket_display_name", "owner_package_name",
@@ -1486,6 +1558,9 @@ final class FullProbe {
         Uri primary = Uri.parse("content://media/external_primary/images/media");
         Uri external = Uri.parse("content://media/external/images/media");
         try {
+            // 探针自检：G 段全投影列名是否被当前 MediaProvider 接受（区分探针自身错误）。
+            probeGCols("external_primary/images/media", primary);
+            probeGCols("external/images/media", external);
             queryGCount("external_primary/images/media", primary, "null");
             gMediaRows = queryGFull("external_primary/images/media", primary, true);
             queryGCount("external/images/media", external, "null");
@@ -1493,6 +1568,38 @@ final class FullProbe {
         } catch (Throwable t) {
             line("TEST|G|matrix|res=FAIL|ex=" + fmt(t));
         }
+    }
+
+    private void probeGCols(String tag, Uri uri) {
+        int count = -1;
+        boolean ok = false;
+        String err = "none";
+        Cursor c = null;
+        try {
+            c = cr.query(uri, G_MS_COLS, null, null, null);
+            if (c == null) {
+                err = "cursor=null";
+            } else {
+                ok = true;
+                try {
+                    count = c.getCount();
+                } catch (Throwable t) {
+                    err = "getCount:" + fmt(t);
+                }
+            }
+        } catch (Throwable t) {
+            err = fmt(t);
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        line("TEST|G|selfcheck|uri=" + tag + "|proj=full|count=" + count
+                + "|res=" + (ok ? "OK" : "FAIL") + "|self=" + (ok ? "none" : selfError(err))
+                + "|ex=" + err);
     }
 
     private void queryGCount(String tag, Uri uri, String projTag) {
@@ -1529,8 +1636,8 @@ final class FullProbe {
     private int queryGFull(String tag, Uri uri, boolean collectIds) {
         String[][] attempts = {
                 {"full", "none", "FULL"},
-                {"safe", "date_taken", "SAFE"},
-                {"min", "date_taken,mime,bucket,owner_pkg,volume,pending,trashed,date_added", "MIN"}
+                {"safe", "datetaken", "SAFE"},
+                {"min", "datetaken,mime,bucket,owner_pkg,volume,pending,trashed,date_added", "MIN"}
         };
         String projTag = "full";
         String dropped = "none";
@@ -2146,10 +2253,12 @@ final class FullProbe {
     private static final class UriDef {
         final String tag;
         final Uri uri;
+        final boolean image;   // true=Images 集合（无 media_type 列）
 
-        UriDef(String tag, Uri uri) {
+        UriDef(String tag, Uri uri, boolean image) {
             this.tag = tag;
             this.uri = uri;
+            this.image = image;
         }
     }
 

@@ -18,6 +18,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 APK="$ROOT/probe/DCIMGrid-cloneprobe.apk"
 OUT=/sdcard/Download/DSH-Go/clone-diag
 SRC="$ROOT/tools/clone-diag"
+KIT_VERSION=1.5
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -37,19 +38,20 @@ command -v python3 >/dev/null 2>&1 || { echo "缺少 python3（用于 zip）" >&
 
 mkdir -p "$OUT"
 rm -f "$OUT/clone-diag.sh" "$OUT/README-CLONE-DIAG.md" "$OUT/DCIMGrid-cloneprobe.apk" \
-      "$OUT/SHA256SUMS" "$OUT"/clone-diag-kit-*.zip
+      "$OUT/KIT-VERSION.txt" "$OUT/SHA256SUMS" "$OUT"/clone-diag-kit-*.zip
 cp "$SRC/clone-diag.sh" "$OUT/clone-diag.sh"
 cp "$SRC/README-CLONE-DIAG.md" "$OUT/README-CLONE-DIAG.md"
 cp "$APK" "$OUT/DCIMGrid-cloneprobe.apk"
+printf 'clone-diag kit v%s\n' "$KIT_VERSION" > "$OUT/KIT-VERSION.txt"
 
-( cd "$OUT" && sha256sum clone-diag.sh README-CLONE-DIAG.md DCIMGrid-cloneprobe.apk > SHA256SUMS )
+( cd "$OUT" && sha256sum clone-diag.sh README-CLONE-DIAG.md KIT-VERSION.txt DCIMGrid-cloneprobe.apk > SHA256SUMS )
 
 DATE=$(date +%Y%m%d)
-ZIP="$OUT/clone-diag-kit-$DATE.zip"
+ZIP="$OUT/clone-diag-kit-v$KIT_VERSION-$DATE.zip"
 python3 - "$OUT" "$ZIP" <<'PY'
 import sys, zipfile, os
 outdir, zippath = sys.argv[1], sys.argv[2]
-names = ["clone-diag.sh", "README-CLONE-DIAG.md", "DCIMGrid-cloneprobe.apk", "SHA256SUMS"]
+names = ["clone-diag.sh", "README-CLONE-DIAG.md", "KIT-VERSION.txt", "DCIMGrid-cloneprobe.apk", "SHA256SUMS"]
 with zipfile.ZipFile(zippath, "w", zipfile.ZIP_DEFLATED) as z:
     for n in names:
         p = os.path.join(outdir, n)
@@ -61,7 +63,7 @@ PY
 
 echo
 echo "== 产物 =="
-ls -l "$OUT/clone-diag.sh" "$OUT/README-CLONE-DIAG.md" "$OUT/DCIMGrid-cloneprobe.apk" "$OUT/SHA256SUMS" "$ZIP"
+ls -l "$OUT/clone-diag.sh" "$OUT/README-CLONE-DIAG.md" "$OUT/KIT-VERSION.txt" "$OUT/DCIMGrid-cloneprobe.apk" "$OUT/SHA256SUMS" "$ZIP"
 echo
 echo "== SHA256SUMS =="
 cat "$OUT/SHA256SUMS"
