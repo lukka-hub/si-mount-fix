@@ -828,9 +828,17 @@ do_restore() {
   trap cleanup EXIT
 
   collect_gates
+  # 与 disable 分支同一契约：do_disable 成功但 SI 重启失败时，文件虽已还原、
+  # 运行时却没有生效，必须报 fail/rc1，不能报假成功。
+  DISABLE_START_FAILED=0
   if ! do_disable "$_force" 1; then
     log_line 'restore failed'
     print_action_result fail '还原失败：存在未知版本文件且缺少可用备份（可用 restore --force）'
+    return 1
+  fi
+  if [ "${DISABLE_START_FAILED:-0}" = 1 ]; then
+    log_line 'restore: files restored but start SI failed'
+    print_action_result fail '文件已还原，但 SI 重启失败；请重启手机或手动启动 SI'
     return 1
   fi
   log_line "restored sdk=${SDK:-?} si=$SIVER"

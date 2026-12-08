@@ -33,7 +33,7 @@ scan_bad_lines() {
   ' "$1"
 }
 
-FILES="service.sh action.sh uninstall.sh tools/gray-test.sh tools/release-graytest.sh"
+FILES="service.sh action.sh uninstall.sh tools/gray-test.sh tools/release-graytest.sh tools/si-diag.sh"
 for f in scripts/*.sh; do
   [ -f "$f" ] && FILES="$FILES $f"
 done

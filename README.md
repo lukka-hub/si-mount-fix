@@ -22,7 +22,7 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
 
 - **进程被杀**：进程一退出，它的 namespace 随之销毁，沙箱和共享目录一起消失；
   没有 umount 事件，应用重启、SI 重新建好 namespace 后通常能恢复。
-- **FUSE 重挂**：ColorOS 等 ROM 清理后台时可能杀掉 MediaProvider，vold 会重挂用户存储，
+- **FUSE 重挂**：部分 ROM 清理后台时可能杀掉 MediaProvider，vold 会重挂用户存储，
   FUSE 设备号变化，应用 namespace 里挂在这层 FUSE 上的沙箱和共享目录整棵失效；
   进程还在，但应用看到的是真实存储（隔离失效），出现「视频已被删除」「图片发送失败」。
 
@@ -92,7 +92,7 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
 - 状态：`status.json`（含五类沙箱状态；同源叠层 `sandbox_overlay` 不算故障）、模块列表描述、WebUI 面板、模块「操作」按钮文本报告。
 - 日志：`daemon.log`，超过 256 KB 轮转为 `daemon.log.1`；`.repairs` 每轮最多 200 行，启动/裁剪时清理 1 小时前的记录。
 - WebUI：状态、配置、体检、立即修复、重启守护、应用与可访问目录比对、最近 40 行日志、桥接诊断。
-- 兼容性检测：A15/A16/A17 使用同一份 `main.dex`（101,308 B / `791d8433…`），运行时按系统能力探测，
+- 兼容性检测：A15/A16/A17 使用同一份 `main.dex`（101,488 B / `5e45e38d…`），运行时按系统能力探测，
   用户确认后替换 `zygisk-storage-isolation` 的 `main.dex`；自动备份、校验并支持恢复，不动 SI 配置。
 - 无桥接时仍可看：守护进程写 `webroot/snapshot.js`，任何 WebView 打开面板都能显示只读快照。
 - 不联网，不写 `configuration.json`，不修改 SI 的隔离记录；卸载时清理守护、kprobe、trace 实例和数据目录
@@ -114,7 +114,7 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
 守护进程要重启后才换成新代码。重启前，面板/「操作」按钮读到的仍是重启前的状态，
 版本号却已经是新模块的——这属于正常现象。
 
-**补丁状态**：兼容性检测只处理 `zygisk-storage-isolation/main.dex`。如果检测到旧版 `main.dex`（88,336 B / `5413a01b…`、v2.1 92,856 B / `2f3ca326…`、v2.2.0 99,840 B / `5e342a66…`、
+**补丁状态**：兼容性检测只处理 `zygisk-storage-isolation/main.dex`。如果检测到旧版 `main.dex`（v2.2.3/v2.2.4 101,308 B / `791d8433…`、88,336 B / `5413a01b…`、v2.1 92,856 B / `2f3ca326…`、v2.2.0 99,840 B / `5e342a66…`、
 v2.2.1/v2.2.2 100,172 B / `55703d62…`、中间版 99,804 B / `f7ffc4b5…`），卡片显示为 `patched-legacy`；点「升级到通用版」时先备份为 `main.dex.legacy.<时间戳>`，再安装
 通用 dex，已有原版备份保留。升级后重新 `check`，按卡片状态操作。
 
@@ -122,9 +122,9 @@ v2.2.1/v2.2.2 100,172 B / `55703d62…`、中间版 99,804 B / `f7ffc4b5…`）�
 
 - 仓库：[lukka-hub/si-mount-fix](https://github.com/lukka-hub/si-mount-fix)，
   `update.json` 与 Release 资产都以这里为准。
-- 当前版本：v2.2.4 / versionCode 2240（新增默认关闭的实验性多开/分身隔离支持）。
-- 升级基线：上一公开发布版为 v2.2.3（101,308 B / `791d8433…`）；本版 `main.dex` 与默认行为不变。
-- 兼容层：`main.dex` 为 101,308 B / `791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1`（v2.2.2 为 100,172 B / `55703d62…`）。
+- 当前版本：v2.2.5 / versionCode 2250（兼容层更新；多开/分身媒体读取修复，默认关闭的实验性功能继续保留）。
+- 升级基线：上一公开发布版为 v2.2.4（versionCode 2240，101,308 B / `791d8433…`）；本版把它识别为可原地升级的旧链（`patched-legacy`）。
+- 兼容层：`main.dex` 为 101,488 B / `5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9`（v2.2.4 为 101,308 B / `791d8433…`；v2.2.2 为 100,172 B / `55703d62…`）。
   旧 dex 在面板显示“旧版注入”，可原地升级，原版备份保留；对照见 [version-compat.md](docs/version-compat.md)。
 - `updateJson` 指向仓库 `main` 分支的 `update.json`（Magisk 要求绝对 URL，相对路径拉不到）。
 - `update.json` 按 Magisk 更新格式写：`version` / `versionCode` / `zipUrl` / `changelog`；
@@ -141,8 +141,8 @@ v2.2.1/v2.2.2 100,172 B / `55703d62…`、中间版 99,804 B / `f7ffc4b5…`）�
 ## 兼容性检测（main.dex）
 
 **适用**：Android 15/16/17（SDK 35/36/37）+ Zygisk 模块 **zygisk-storage-isolation v29.0.1**
-（versionCode 89，`main.dex`）。兼容性检测使用一份 `main.dex`（101,308 B / sha256
-`791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1`）通配 Android 15/16/17，
+（versionCode 89，`main.dex`）。兼容性检测使用一份 `main.dex`（101,488 B / sha256
+`5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9`）通配 Android 15/16/17，
 向下兼容；运行时按系统能力探测，不按 SDK 拆资产。其它模块版本不要使用。
 
 **现象**：SI 的应用列表为空，或隔离应用的导出规则、批量写入、Download 下载不生效。根因是
@@ -164,7 +164,7 @@ server dex，补 server dex 每次开机都会被还原。`main.dex` 是持久�
 
 | 颜色 | 状态 | 含义 |
 |---|---|---|
-| 黄 | 未注入/无法确认 | `original` 可应用；`patched-legacy`（v1.5.8 88,336 B / v2.1 92,856 B / v2.2.0 99,840 B / v2.2.1·v2.2.2 100,172 B / 中间版 99,804 B）可升级/恢复；`unknown` 可强制恢复（有有效原版备份且版本匹配时）；`no-target`/`unsupported` 显示原因，检查可用、动作按钮隐藏；模块版本不匹配时动作置灰 |
+| 黄 | 未注入/无法确认 | `original` 可应用；`patched-legacy`（v2.2.3·v2.2.4 101,308 B / v1.5.8 88,336 B / v2.1 92,856 B / v2.2.0 99,840 B / v2.2.1·v2.2.2 100,172 B / 中间版 99,804 B）可升级/恢复；`unknown` 可强制恢复（有有效原版备份且版本匹配时）；`no-target`/`unsupported` 显示原因，检查可用、动作按钮隐藏；模块版本不匹配时动作置灰 |
 | 绿 | 已注入 | `patched`：通用 dex 已写入；重启手机后生效；版本匹配且有原版备份时可恢复；模块版本不匹配时仍为绿色（表示已注入），但动作置灰 |
 | 红 | 错误 | 检查/读取失败或 apply/restore 失败；保留当前文件 |
 
@@ -215,9 +215,9 @@ server dex，补 server dex 每次开机都会被还原。`main.dex` 是持久�
 
 - 原版 `main.dex`：90,740 B，sha256
   `a407674bba778267bac3d50bbdf528fa72fc219f46ef0463ad91bc58a56e82b9`
-- 通用 `main.dex`：101,308 B，sha256
-  `791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1`
-- 旧版注入 `main.dex`：88,336 B / `5413a01b…`；v2.1 92,856 B / `2f3ca326…`；
+- 通用 `main.dex`：101,488 B（`check` 的 `PATCH_SIZE` 为 101488），sha256
+  `5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9`
+- 旧版注入 `main.dex`：v2.2.3/v2.2.4 101,308 B / `791d8433…`；88,336 B / `5413a01b…`；v2.1 92,856 B / `2f3ca326…`；
   v2.2.0 99,840 B / `5e342a66…`；v2.2.1/v2.2.2 100,172 B / `55703d62…`；中间版 99,804 B / `f7ffc4b5…`
 
 `check` 按 sha256 + 大小判断：`original`（可应用）、`patched`（已注入通用版）、
@@ -233,13 +233,13 @@ server dex，补 server dex 每次开机都会被还原。`main.dex` 是持久�
 **旧版注入升级**：`apply` 允许从 `patched-legacy` 升级到通用版：先把当前旧 dex 备份为
 `patch-backup/main.dex.legacy.<时间戳>`（600），再安装通用版；原版备份（a407）保留不动。
 `restore` 允许从 `patched-legacy` 直接恢复原版，但只认有效原版备份；没有原版备份时拒绝并
-提示「缺少原版备份，可先升级到通用版」。升级/恢复成功都回到 `patched` / `original`，
+提示「缺少原版备份，无法恢复原版；可升级到通用版继续使用，或从其它备份恢复、重装原版模块」。升级/恢复成功都回到 `patched` / `original`，
 `LEGACY` 回到 0。
 
 **重启提示与标记**：apply/升级成功后写
 `/data/adb/si-mount-fix/patch-pending-reboot`（600，内容为本次启动标识：优先 boot_id，缺失时用
 当前时间减 `/proc/uptime` 秒数得到开机时刻）。`check` 输出 `PENDING_REBOOT`：启动标识一致为 1；
-重启后标识变化则自动删除标记并输出 0。WebUI 的绿色“重启手机生效”只在 `PENDING_REBOOT=1` 时显示；
+重启后标识变化时 `check` 输出 `PENDING_REBOOT=0`，但**保留**标记文件（`check`/`status` 为只读，不删文件）；过期标记由 `apply`/`restore` 在写路径清理。WebUI 的绿色“重启手机生效”只在 `PENDING_REBOOT=1` 时显示；
 重启后打开面板不再出现。`restore` 成功后删除标记。`check` 只读 boot_id/uptime 两个定点文件，
 不遍历 `/proc`。
 
@@ -302,7 +302,7 @@ sh /data/adb/modules/si-mount-fix/scripts/si-patch.sh restore --force  # unknown
 
 - 不会自动应用：必须由用户点按钮并二次确认，或手动执行 `apply`。
 - 没有可用原版备份时，`restore` 无法回退；`check` 的 `BACKUP_OK` 会显示 0。
-  `patched-legacy` 缺少原版备份时会提示「缺少原版备份，可先升级到通用版」。
+  `patched-legacy` 缺少原版备份时会提示「缺少原版备份，无法恢复原版；可升级到通用版继续使用，或从其它备份恢复、重装原版模块」。
 - 模块版本不匹配时不允许 `apply`/`restore`/`restore --force`，避免把别的模块版本覆盖坏。
 - **上游覆盖**：官方更新 zygisk-storage-isolation 可能覆盖 `main.dex`，补丁会失效；更新后重新
   `check`，只有模块版本仍是 v29.0.1 且状态为 `original` 或旧版注入时才重新应用。版本变化后
@@ -368,6 +368,15 @@ Zygisk Next（约 1.3.x）且确实遇到 companion 高 CPU 时才建议尝试�
   checksum/signature，让分身用户能被 SI 列出来；仅 Android 17（SDK 37）需要，更早系统保留原文件。
 - `daemon-v<版本>`：在挂载目标用户号的取值处加一条条件分支，只有分身用户（999）才映射为 0，
   其它用户（含机主）保持原逻辑。代码洞复用 BIND_NOW 下不会执行的 PLT0 入口前 16 字节。
+
+**媒体读取（v2.2.5 起）**：分身用户的 MediaProvider 仍可能上报机主空间路径（`_data`/fd 为
+`/storage/emulated/0/...`），provider guard 旧版按 `/storage/emulated/<用户>/` 的允许目录直接
+比对会误拒。`main.dex` 现在仅对 user 999 把该前缀归一化为 `/storage/emulated/999/...` 后再判定，
+系统图片/文件选择器、相册与缩略图能读取**已授权**目录；未授权目录仍拒绝，机主（user 0）判定不变。
+**范围限制**：只修 provider guard 的路径判定，不改 SI 的允许目录挂载源——按路径直读仍受 SI 挂载源
+限制，这不是分身隔离的完整修复；只适配分身用户 999，其它用户号/工作资料不生效；
+`/mnt/pass_through` 路径未覆盖（待样本）；fd 复核侧（r.d）的归一化目前只有静态验证。
+细节与验证边界见 [main-dex-capabilities.md](docs/main-dex-capabilities.md)。
 
 **版本门禁（严格）**：以下任一不符都会拒绝开启，**不修改任何文件**：
 
@@ -511,7 +520,7 @@ sh /data/adb/modules/si-mount-fix/scripts/restart.sh               # 重启守�
 
 - 微信仍提示文件不存在：先看 `status.json` 的 `reason` 和 `procs`；若 `procs=0` 或体检 `checked=0`，确认设备是
   FUSE 存储、SI 增强模式已启用、应用在主用户下；再跑 `fix-si-mounts.sh -n -v` 看允许目录是否解析正确。
-- 视频/图片突然读不到，且体检出现 `skipped=*sandbox_gone*`：ColorOS 上 MediaProvider 被杀后
+- 视频/图片突然读不到，且体检出现 `skipped=*sandbox_gone*`：部分 ROM 上 MediaProvider 被杀后
   vold 会重挂 FUSE，应用 namespace 里的沙箱和共享目录会一起消失。模块会在下一轮**尝试**重建沙箱并补回挂载
   （源目录存在且属主匹配才动手）；重建成功后 WebUI 的修复结果会显示“重建沙箱 N 个”。失败后 180 秒内
   不再重试，RESULT 会带 `retry=`，所以短时间反复体检看到同一个包是正常的。同一事件的日志只记一次

@@ -4,7 +4,10 @@
 # 只替换 zygisk-storage-isolation 模块的 main.dex：
 #   /data/adb/modules/zygisk-storage-isolation/main.dex
 #   原版 90,740 B / sha256 a407674bba778267bac3d50bbdf528fa72fc219f46ef0463ad91bc58a56e82b9
-#   通用 101,308 B / sha256 791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1
+#   当前通用 101,488 B / sha256 5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9
+#     （当前版本，A15/A16/A17 通用）
+#   可升级旧链 101,308 B / sha256 791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1
+#     （上一已发布通用 dex，识别为 patched-legacy，可原地升级）
 #   历史 v2.1 92,856 B / 2f3ca326...；中间版 99,804 B / f7ffc4b5...
 #   旧版 88,336 B / sha256 5413a01b6c49f360f3851af60be8820fcb8a4595d0c15697fcebac88b6d73891
 # 通用 main.dex 自包含、不联网，按系统能力探测；A15/A16/A17 使用同一 dex。
@@ -14,8 +17,8 @@
 # siPatchVersion / siPatchVersionCode；脚本里不写版本字面量。
 #
 # 用法：sh si-patch.sh check|status|apply|restore [--force]
-#   check          输出 KEY=VALUE，只读文件哈希/大小，不扫 /proc
-#   status         给人看的一行状态（含 Android 版本与已恢复能力摘要）
+#   check          输出 KEY=VALUE；只读文件哈希/大小，不扫 /proc、不清理任何标记
+#   status         给人看的一行状态（含 Android 版本与已恢复能力摘要；只读）
 #   apply          仅 SDK=35/36/37、zygisk 模块适用、目标为原版/旧版时执行；先备份、再校验、失败回滚
 #   restore        当前为通用版/旧版时，从新到旧找第一份 sha==原版的备份恢复
 #   restore --force 当前不是已知版本（如 unknown）但存在有效原版备份时，显式覆盖恢复
@@ -51,7 +54,7 @@ PREV_PATCH_SIZE_V222=100172
 # 上一已发布通用 dex：必须识别并原地升级。
 PREV_PATCH_SHA_V223=791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1
 PREV_PATCH_SIZE_V223=101308
-# 旧版自建补丁：可识别、可升级到通用版、可在有原版备份时恢复。
+# 旧版自建补丁：可识别、可原地升级到通用版；无原版备份时无法恢复原版。
 LEGACY_PATCH_SHA=5413a01b6c49f360f3851af60be8820fcb8a4595d0c15697fcebac88b6d73891
 LEGACY_PATCH_SIZE=88336
 
@@ -90,9 +93,20 @@ if [ "$SI_TEST" = 1 ]; then
   [ -n "${SI_PATCH_ORIGINAL_SIZE:-}" ] && ORIGINAL_SIZE=$SI_PATCH_ORIGINAL_SIZE
   [ -n "${SI_PATCH_LEGACY_SHA:-}" ] && LEGACY_PATCH_SHA=$SI_PATCH_LEGACY_SHA
   [ -n "${SI_PATCH_LEGACY_SIZE:-}" ] && LEGACY_PATCH_SIZE=$SI_PATCH_LEGACY_SIZE
+  # 历史链身份也允许测试覆盖：仅供 patch.test 构造 patched-legacy 旧链，不改变默认行为。
+  [ -n "${SI_PATCH_PREV22_SHA:-}" ] && PREV_PATCH_SHA_V22=$SI_PATCH_PREV22_SHA
+  [ -n "${SI_PATCH_PREV22_SIZE:-}" ] && PREV_PATCH_SIZE_V22=$SI_PATCH_PREV22_SIZE
+  [ -n "${SI_PATCH_PREV222_SHA:-}" ] && PREV_PATCH_SHA_V222=$SI_PATCH_PREV222_SHA
+  [ -n "${SI_PATCH_PREV222_SIZE:-}" ] && PREV_PATCH_SIZE_V222=$SI_PATCH_PREV222_SIZE
+  [ -n "${SI_PATCH_PREV223_SHA:-}" ] && PREV_PATCH_SHA_V223=$SI_PATCH_PREV223_SHA
+  [ -n "${SI_PATCH_PREV223_SIZE:-}" ] && PREV_PATCH_SIZE_V223=$SI_PATCH_PREV223_SIZE
   [ -n "${SI_PATCH_CP:-}" ] && CP=$SI_PATCH_CP
   [ -n "${SI_PATCH_CHOWN:-}" ] && CHOWN=$SI_PATCH_CHOWN
 fi
+# collect_state 的“基础旧版”身份：默认常量，或 SI_TEST=1 时由上面的钩子换成的样本。
+# 每次 collect_state 都从这两个基础值重新开始，历史链分支只覆盖本次识别结果（C13）。
+BASE_LEGACY_PATCH_SHA=$LEGACY_PATCH_SHA
+BASE_LEGACY_PATCH_SIZE=$LEGACY_PATCH_SIZE
 DEX=$TARGET_DIR/$TARGET
 MODULE_PROP=$TARGET_DIR/module.prop
 # 首次提示标记按目标文件+适用版本区分；旧版单一 .patch_prompted 不再命中。
@@ -182,6 +196,17 @@ clear_pending_reboot() {
   rm -f "$PENDING_FILE" 2>/dev/null
 }
 
+# 过期 pending 标记（写入后已经重启过）只在写路径（apply/restore）清理：
+# check/status 是只读命令，不改变任何状态（N2：诊断/查看时不能顺手删标记）。
+# 依赖调用前刚跑过一次 collect_state（PENDING_REBOOT 才是最新值）。
+cleanup_stale_pending() {
+  [ -f "$PENDING_FILE" ] || return 0
+  [ "$PENDING_REBOOT" = 1 ] && return 0
+  rm -f "$PENDING_FILE" 2>/dev/null
+  PENDING_REBOOT=0
+  return 0
+}
+
 sha256_of() {
   [ -f "$1" ] || return 1
   command -v sha256sum >/dev/null 2>&1 || return 1
@@ -266,6 +291,12 @@ LEGACY=0
 LOCK_HELD=0
 
 collect_state() {
+  # C13：旧版身份每次从基础常量重新开始，避免上一次 collect 命中的历史链残留下来，
+  # 让同一进程里的第二次检测把合法的旧版自建补丁误判为 unknown。
+  # 历史链分支只覆盖本次识别结果；check 的输出键与单次调用语义保持不变。
+  LEGACY_PATCH_SHA=$BASE_LEGACY_PATCH_SHA
+  LEGACY_PATCH_SIZE=$BASE_LEGACY_PATCH_SIZE
+  LEGACY=0
   SIZE=0
   SHA=
   MTIME=0
@@ -298,13 +329,11 @@ collect_state() {
     _pending_boot=$(sed -n '1p' "$PENDING_FILE" 2>/dev/null)
     if [ -n "$_cur_boot" ] && [ "$_pending_boot" = "$_cur_boot" ]; then
       PENDING_REBOOT=1
-    else
-      # 已经重启（启动标识变化）或读不到当前标识：清掉旧标记。
-      rm -f "$PENDING_FILE" 2>/dev/null
     fi
+    # 已重启（启动标识变化）或读不到当前标识时只是“过期”，不在只读路径删除；
+    # 由 apply/restore 通过 cleanup_stale_pending 清理（N2）。
   fi
 
-  LEGACY=0
   if [ "$SDK" != 35 ] && [ "$SDK" != 36 ] && [ "$SDK" != 37 ]; then
     STATE=unsupported
   elif [ "$DEX_EXISTS" != 1 ]; then
@@ -373,6 +402,12 @@ print_check() {
   printf 'PENDING_REBOOT=%s\n' "$PENDING_REBOOT"
 }
 
+# C14：patched-legacy 且无原版备份时的统一提示（status/restore 共用同一句，避免两处不一致）。
+# 不再引导用户“先升级到通用版”来恢复原版：升级只会备份当前旧补丁，不会产生原版备份。
+legacy_nobackup_hint() {
+  printf '%s' '缺少原版备份，无法恢复原版；可升级到通用版继续使用（升级只备份当前旧补丁，不会产生原版备份），或从其它备份恢复、重装 zygisk-storage-isolation 原版模块'
+}
+
 status_line() {
   _sdk_name=$(sdk_name "$SDK")
   _caps=$(caps_brief "$SDK")
@@ -412,15 +447,15 @@ status_line() {
         printf '兼容性检测：旧版注入（%s（SDK %s）· 能力：%s；可升级到通用版，或恢复原版）\n' \
           "$_sdk_name" "$SDK" "$_caps"
       else
-        printf '兼容性检测：旧版注入（%s（SDK %s）· 能力：%s；缺少原版备份，可先升级到通用版）\n' \
-          "$_sdk_name" "$SDK" "$_caps"
+        printf '兼容性检测：旧版注入（%s（SDK %s）· 能力：%s；%s）\n' \
+          "$_sdk_name" "$SDK" "$_caps" "$(legacy_nobackup_hint)"
       fi ;;
     *)
       if [ "$BACKUP_OK" = 1 ]; then
         printf '兼容性检测：版本/哈希不匹配，未动（%s（SDK %s）· 能力：%s；有可用的原版备份，可强制恢复）\n' \
           "$_sdk_name" "$SDK" "$_caps"
       else
-        printf '兼容性检测：版本/哈希不匹配，未动（%s（SDK %s）· 能力：%s；sha256 %s）\n' \
+        printf '兼容性检测：版本/哈希不匹配，未动（%s（SDK %s）· 能力：%s；没有可用的原版备份，无法恢复原版；sha256 %s）\n' \
           "$_sdk_name" "$SDK" "$_caps" "${SHA:-读取失败}"
       fi ;;
   esac
@@ -606,6 +641,7 @@ create_legacy_backup() {
 
 do_apply() {
   collect_state
+  cleanup_stale_pending
   case "$STATE" in
     patched)
       printf '兼容性检测：main.dex 已应用，无需重复操作（恢复原版请用 restore）。\n'
@@ -615,7 +651,15 @@ do_apply() {
     no-target)
       die "找不到 $DEX，未检测到 zygisk-storage-isolation 模块" 2 ;;
     unknown)
-      die "当前 $TARGET 的 sha256/大小既不是原版也不是补丁版（${SHA:-读取失败}），已拒绝操作；如果当前是旧版本补丁，请先运行 restore --force 再 apply" 3 ;;
+      # C14：只有存在有效原版备份且模块版本匹配时 restore --force 才可达；其余情况给出真正可行的出口。
+      if [ "$BACKUP_OK" = 1 ] && [ "$SI_MATCH" = 1 ]; then
+        die "当前 $TARGET 的 sha256/大小既不是原版也不是补丁版（${SHA:-读取失败}），已拒绝操作；检测到可用的原版备份，可先 restore --force 恢复原版，再 apply" 3
+      fi
+      if [ "$BACKUP_OK" = 1 ]; then
+        # O-02：版本门禁会拒绝 restore --force，不能再把用户引向不可执行的死路。
+        die "当前 $TARGET 的 sha256/大小既不是原版也不是补丁版（${SHA:-读取失败}），已拒绝操作；当前文件未知且 zygisk-storage-isolation 版本不匹配（当前 ${SI_VERSION:-版本未知}/${SI_VERSION_CODE:-?}，仅适用于 ${PATCH_FOR_VERSION:-未知版本}/${PATCH_FOR_VERSION_CODE:-?}），无法用原版备份还原；请先确认/恢复 SI 版本到适用版本后再 restore --force，或重装 zygisk-storage-isolation 原版模块后再 apply" 3
+      fi
+      die "当前 $TARGET 的 sha256/大小既不是原版也不是补丁版（${SHA:-读取失败}），已拒绝操作；没有可用的原版备份，无法恢复原版（restore --force 只在已有原版备份时可用）；可重装 zygisk-storage-isolation 原版模块后再 apply" 3 ;;
     original|patched-legacy) ;;
     *) die "补丁状态异常（$STATE），已取消" 4 ;;
   esac
@@ -686,6 +730,7 @@ do_apply() {
 
 do_restore() {
   collect_state
+  cleanup_stale_pending
   if [ "$DEX_EXISTS" != 1 ]; then
     die "找不到 $DEX，无法恢复" 2
   fi
@@ -700,7 +745,7 @@ do_restore() {
   _backup=$(find_original_backup)
   if [ -z "$_backup" ]; then
     if [ "$_is_legacy" = 1 ]; then
-      die "缺少原版备份，可先升级到通用版" 5
+      die "$(legacy_nobackup_hint)" 5
     fi
     die "没有可用的原版备份（$BACKUP_DIR），无法恢复" 5
   fi
@@ -721,7 +766,7 @@ do_restore() {
   _backup=$(find_original_backup)
   if [ -z "$_backup" ]; then
     if [ "$_is_legacy" = 1 ]; then
-      die "缺少原版备份，可先升级到通用版" 5
+      die "$(legacy_nobackup_hint)" 5
     fi
     die "没有可用的原版备份（$BACKUP_DIR），已取消恢复" 5
   fi

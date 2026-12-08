@@ -23,6 +23,8 @@
 #  13g) strict/manual：SI 升级后（marker si≠当前版本）当前版本 unknown 文件是 SI 自己的，
 #      auto-close/restore/disable 都不动；手动 restore 对“我们改过的 unknown”才要求 --force+备份
 #  13h) chattr：只对实际被改写的文件置/解不可变位（SDK36 不碰 server；SDK37 两文件）
+#  13i) restore/disable 的 SI 重启失败契约：文件已还原但 start_si 失败 → RESULT=fail/rc1，
+#       MSG 提示重启手机或手动启动 SI（与 disable 对齐）；重启正常时 restore 仍 ok/rc0
 #  16) uninstall.sh 决策：check 输出 APPLIED=1 在多行中间也能触发 disable --force；clean 态不动作
 #  14) busy/锁：锁 info(pid/ts/boot) 格式、活动锁 busy、陈旧锁（死 pid/超时/boot 不符）抢占
 #  15) status/未知子命令/用法退出码
@@ -814,6 +816,56 @@ run_capture disable
   && ok "SI 升级后 disable 只还原旧版本残留、不动当前版本文件" \
   || bad "SI 升级后 disable 行为不对"
 [ ! -f "$DATA/multiapp.state" ] && ok "SI 升级后 disable 删除 marker" || bad "SI 升级后 disable marker 仍在"
+
+# ---------- 13i) restore/disable 的 SI 重启失败契约 ----------
+# 失败注入沿用既有 SI_TEST 钩子：SKIP_RESTART 置空走真实启停路径，再移除 $ZM/starter，
+# 让 start_si 在“starter missing”分支立即失败（不会进入 20 秒 daemon 等待）。
+# 13i-1 重启正常（测试跳过）时 restore 必须仍 ok/rc0（成功路径不回归）。
+reset_env
+run_capture apply
+[ "$RC" = 0 ] && ok "prepare：restore 重启成功对照 apply" || bad "prepare apply 失败：$OUT / $ERR"
+run_capture restore
+[ "$RC" = 0 ] && assert_action_keys "restore 重启正常" ok
+[ "$(server_sha)" = "$SERVER_ORIG_SHA" ] && [ "$(daemon_sha)" = "$DAEMON_ORIG_SHA" ] \
+  && ok "restore 重启正常：两文件已还原" || bad "restore 重启正常：文件未还原"
+[ ! -f "$DATA/multiapp.state" ] && ok "restore 重启正常：删除 marker" || bad "restore 重启正常：marker 仍在"
+# 13i-2 文件还原成功但 SI 重启失败：不能假成功（SCR-02），须 fail/rc1 + 明确 MSG。
+reset_env
+run_capture apply
+[ "$RC" = 0 ] && ok "prepare：restore 重启失败用例 apply" || bad "prepare apply 失败：$OUT / $ERR"
+_sk_save=$SKIPR; SKIPR=''
+rm -f "$ZM/starter"
+run_capture restore
+SKIPR=$_sk_save
+[ "$RC" = 1 ] && ok "restore 重启失败：退出码 1" || bad "restore 重启失败退出码 $RC（应为 1）：$OUT"
+[ "$(kv MULTIAPP_RESULT)" = fail ] && assert_action_keys "restore 重启失败" fail \
+  || bad "restore 重启失败：RESULT 不是 fail（$(kv MULTIAPP_RESULT)）"
+if has "$(kv MULTIAPP_MSG)" '文件已还原' && has "$(kv MULTIAPP_MSG)" 'SI 重启失败'; then
+  ok "restore 重启失败：MSG 说明文件已还原且 SI 重启失败"
+else
+  bad "restore 重启失败 MSG 不对：$(kv MULTIAPP_MSG)"
+fi
+has "$(kv MULTIAPP_MSG)" '请重启手机' && ok "restore 重启失败：MSG 提示重启手机" \
+  || bad "restore 重启失败 MSG 缺重启提示：$(kv MULTIAPP_MSG)"
+has "$(kv MULTIAPP_MSG)" '手动启动 SI' && ok "restore 重启失败：MSG 给出手动启动兜底" \
+  || bad "restore 重启失败 MSG 缺手动启动兜底：$(kv MULTIAPP_MSG)"
+[ "$(server_sha)" = "$SERVER_ORIG_SHA" ] && [ "$(daemon_sha)" = "$DAEMON_ORIG_SHA" ] \
+  && ok "restore 重启失败：文件仍已还原（失败不代表回滚）" || bad "restore 重启失败：文件未还原"
+[ "$(kv MULTIAPP_STATE)" = off ] && ok "restore 重启失败：输出 STATE=off" \
+  || bad "restore 重启失败 STATE 不对：$OUT"
+grep -q 'disable: start SI failed' "$T/multiapp.log" 2>/dev/null \
+  && ok "restore 重启失败：日志记录 start SI failed" \
+  || bad "restore 重启失败：日志缺 start SI failed"
+# 13i-3 对照：同样失败注入下 disable 本来就是 fail/rc1，restore 现在与之一致。
+reset_env
+run_capture apply
+[ "$RC" = 0 ] && ok "prepare：disable 重启失败对照 apply" || bad "prepare apply 失败：$OUT / $ERR"
+_sk_save=$SKIPR; SKIPR=''
+rm -f "$ZM/starter"
+run_capture disable
+SKIPR=$_sk_save
+[ "$RC" = 1 ] && [ "$(kv MULTIAPP_RESULT)" = fail ] \
+  && ok "对照：disable 重启失败仍 fail/rc1" || bad "disable 重启失败语义不对：RC=$RC $OUT"
 
 # ---------- 14) busy / 锁 ----------
 # 14a 活动锁：apply/restore busy 且输出 RESULT+10 键；disable 只输出 RESULT

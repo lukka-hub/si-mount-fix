@@ -1,6 +1,8 @@
 # 实验性功能：为多开/分身应用提供隔离支持
 
-> 对应版本：v2.2.4 的「实验性功能」入口（默认关闭）。
+> 对应版本：v2.2.4 起的「实验性功能」入口（默认关闭）。
+> v2.2.5 的 `main.dex` 分身路径归一化（媒体选择器/缩略图）是独立修复，见
+> [main-dex-capabilities.md](main-dex-capabilities.md)。
 > 作用对象：Storage Isolation（SI）的服务端 `server-v<版本>.dex` 与原生守护 `daemon-v<版本>`。
 > 本文记录背景、根因、字节级补丁、门禁、自动对齐、验证与限制；日常使用说明见 [README](../README.md)。
 
@@ -159,14 +161,15 @@
 不匹配会立即回滚或报错；门禁不满足时 `apply` 直接拒绝、不写文件。宿主机单测
 `tools/multiapp.test.sh` 覆盖门禁拒绝、备份/补丁/还原与 `ensure` 四态。
 
-### R1 修复后的真机复核（重启后，只读）
+### R1 修复后的真机复核（v2.2.4 记录，重启后只读）
 
 v2.2.4 安装并重启后，在测试设备（Android 17 / SDK 37）上做了只读复核；R1 后端修复只涉及
 脚本门禁/还原路径，未改动 SI 补丁字节：
 
 - 模块 `module.prop` 为 v2.2.4 / versionCode 2240；`si-multiapp.sh check` 输出
-  `STATE=on / APPLIED=1 / SDK=37 / SI=355 / SERVER=patched / DAEMON=patched /
-  RUNTIME=current`，退出码 0；运行中的 `storage_isolation_daemon` 的 `/proc/<pid>/exe`
+  `MULTIAPP_STATE=on` / `MULTIAPP_APPLIED=1` / `MULTIAPP_SDK=37` / `MULTIAPP_SI_VERSION=355` /
+  `MULTIAPP_SERVER=patched` / `MULTIAPP_DAEMON=patched` / `MULTIAPP_RUNTIME=current`，退出码 0；
+  运行中的 `storage_isolation_daemon` 的 `/proc/<pid>/exe`
   sha256 与 daemon 补丁版一致。
 - 启动分身实例后，其 `/storage/emulated/0` 的 mountinfo root 指向
   `/999/Android/data/<包>/sdcard`（源仍是分身自己的存储），不再是机主真实存储；机主（user 0）
@@ -185,5 +188,10 @@ v2.2.4 安装并重启后，在测试设备（Android 17 / SDK 37）上做了只
 - 不同 ROM 的多开实现（用户号、目录布局、多实例/多分身）未逐一验证；本功能只做“列表 + 挂载
   目标用户号映射”两处最小改动，不改变 SI 的其它隔离语义。
 - 开启/关闭会重启 SI，期间隔离短暂中断；建议不在重要操作时切换。
+- **媒体读取是独立修复**：v2.2.5 的 `main.dex` 对分身用户（999）的 provider guard 路径做归一化，
+  修复媒体选择器/相册/缩略图读取已授权目录（见 [main-dex-capabilities.md](main-dex-capabilities.md)）；
+  它不改 SI 的允许目录挂载源，按路径直读仍受挂载源限制。
+- **挂载自愈只覆盖机主（user 0）进程**：模块自愈扫描只处理 user 0 进程，分身用户（999）进程的
+  沙箱挂载不参与自愈；该限制与 README「注意事项与限制」的 user 0 声明一致，开启多开后仍然存在。
 - `chattr` 不可用时补丁可能被 SI 启动流程覆盖，靠开机 `ensure` 重新对齐。
 - 不改 SI 配置、不改 `main.dex`、不联网；不开启时默认行为与旧版一致。

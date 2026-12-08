@@ -35,6 +35,8 @@ jobs:
           shellcheck --version
           mksh -c 'echo "mksh: $KSH_VERSION"'
           python3 --version
+          # patch.test 的 WebUI 动作判定用例需要 node（N1：缺 node 判 FAIL，不静默跳过）。
+          node --version
 
       # .shellcheckrc 里固定 shell=sh（Android /system/bin/sh = mksh）并列出有意为之的白名单；
       # warning 及以上必须为 0，info/style 只作参考。
@@ -44,6 +46,10 @@ jobs:
             service.sh action.sh uninstall.sh \
             scripts/*.sh tools/*.sh tools/clone-diag/clone-diag.sh \
             META-INF/com/google/android/update-binary
+          # 构建工具按实际方言是 bash（set -o pipefail 等）；.shellcheckrc 默认 shell=sh，
+          # 不显式 -s bash 会出 SC3040 假阳性。
+          shellcheck -x -s bash -S warning \
+            tools/clone-diag/build-kit.sh probe/build.sh
 
       # 用 mksh 跑：与真机 /system/bin/sh 一致；/tmp 可写，TMPDIR 显式给出。
       # 真机/容器里若没有 /tmp，需要 TMPDIR=/data/local/tmp sh tools/run-tests.sh。
@@ -92,15 +98,42 @@ jobs:
         run: |
           v=$(sed -n 's/^version=//p' module.prop | head -1)
           tag=${GITHUB_REF#refs/tags/}
-          # 2.0 起 Release tag 与 module.prop 对齐：module v2.0 ↔ tag v2.0；
-          # 三段且 patch=0 的版本也接受省略末尾 .0（如 v2.0.0 → v2.0），
-          # 与 tools/build.sh/update.json 的发布 tag 规则保持一致。
-          case "$v" in
-            v*.*.*) v_short=$(printf '%s' "$v" | sed 's/\.0$//') ;;
-            *) v_short=$v ;;
+          ver=${v#v}
+          case "$ver" in
+            ''|.*|*.|*..*|*[!0-9.]*)
+              echo "module.prop version 非法：$v" >&2
+              exit 1 ;;
+            *.*) ;;
+            *)
+              echo "module.prop version 必须至少两段（vX.Y）：$v" >&2
+              exit 1 ;;
           esac
-          if [ "$tag" != "$v" ] && [ "$tag" != "$v_short" ]; then
-            echo "tag $GITHUB_REF 与 module.prop $v 不一致（也接受 $v_short）" >&2
+          major=${ver%%.*}
+          rest=${ver#*.}
+          case "$rest" in
+            *.*) minor=${rest%%.*}; tail=${rest#*.} ;;
+            *)   minor=$rest; tail= ;;
+          esac
+          case "$tail" in
+            '')   patch=; micro= ;;
+            *.*)  patch=${tail%%.*}; micro=${tail#*.} ;;
+            *)    patch=$tail; micro= ;;
+          esac
+          case "$micro" in
+            *.*) echo "module.prop version 最多四段：$v" >&2; exit 1 ;;
+          esac
+          # 与 tools/build.sh 的 V_TAG 规则严格一致（update.json 的 zipUrl 用它）：
+          # patch/micro 缺省或为 0 → 两段 tag（v2.0 / v2.2.0 → v2.0 / v2.2），
+          # 其余版本用完整 version。不再接受“多一种写法”，避免 Release tag
+          # 与 update.json 指向的 tag 不一致。
+          if { [ -z "$patch" ] || [ "$patch" = 0 ]; } \
+             && { [ -z "$micro" ] || [ "$micro" = 0 ]; }; then
+            want_tag=v$major.$minor
+          else
+            want_tag=$v
+          fi
+          if [ "$tag" != "$want_tag" ]; then
+            echo "tag $GITHUB_REF 不是 build.sh 会写入 update.json 的发布 tag（应为 $want_tag）" >&2
             exit 1
           fi
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
@@ -133,10 +166,9 @@ jobs:
       - name: record build sha256
         run: sha256sum si-mount-fix.zip | tee sha256.txt
 
-      # Release 正文取自 CHANGELOG.md 对应版本小节，避免发布出空正文
-      # （generate_release_notes 在没有 PR 时只会生成一行 Full Changelog）。
-      # Release 正文统一用 docs/release-notes/<tag>.md（仅「修复 / 优化」两段、条目简短）；
-      # 该文件不存在时才回退到 CHANGELOG 对应小节。
+      # Release 正文优先用 docs/release-notes/<tag>.md（仅「修复 / 优化」两段、条目简短）；
+      # 该文件不存在时才回退到 CHANGELOG 对应版本小节（小节标题是 ### 修复，故校验允许 2~3 级）。
+      # C32：直接使用 release-notes 的路径不受影响（其标题是 ## 修复）。
       - name: prepare release body
         run: |
           v=$(sed -n 's/^version=//p' module.prop | head -1)
@@ -157,7 +189,7 @@ jobs:
           if [ ! -s release-body.md ]; then
             printf '详细更新日志见 CHANGELOG.md\n' > release-body.md
           fi
-          if ! grep -q '^## 修复' release-body.md; then
+          if ! grep -Eq '^#{2,3} 修复' release-body.md; then
             echo "release notes 缺少「## 修复」段（格式见 docs/release-notes/TEMPLATE.md）" >&2
             exit 1
           fi

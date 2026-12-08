@@ -89,7 +89,7 @@
 
 - **模拟器**（4 个 ABI，用真实 `.so` + libc 桩）：补丁前 `cmd 1/2/3 + EOF/EAGAIN`
   在 200 万步上限内不返回；补丁后 900–1800 步内返回，`close` 2 次，成功路径步数不变。
-- **真机**（OnePlus PJZ110 / Android 17 / Zygisk Next 1.5.2）：
+- **真机**（部分 ROM 测试设备 / Android 17 / Zygisk Next 1.5.2）：
   从运行中的 companion 内存读出 `base+0xa6c4` = `29 d1 88 1a`（补丁后指令）；
   隔离应用挂载正常，companion 线程数与 CPU 无异常。
 - **回归**：`tools/so.test.sh` 覆盖 fail-closed、版本门禁、只读性；

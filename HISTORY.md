@@ -1,9 +1,9 @@
-# 演化过程（1.0 → 2.2.2）
+# 演化过程（1.0 → 2.2.5）
 
 > 说明：1.0~1.3.1 的提交是根据早期文档与发布产物回溯的说明，原始源码没有保留；
 > 1.3.2 起是真实代码提交。1.3.3 未形成单独的发布 tag，1.3.4 接续。
 > 2.0~2.2 的版本说明以 [CHANGELOG.md](CHANGELOG.md) 为准（v2.2.1 是内部测试版、未公开发布，
-> 不单独列为用户可安装版本）；本文件末尾补记 v2.2.2。
+> 不单独列为用户可安装版本）；本文件从 v2.2.2 起按版本补记演化记录，v2.2.5 见末尾。
 
 ## 1.0 第一代：纯脚本补挂载
 
@@ -358,7 +358,7 @@
   做只读核对（解码单测 + 干跑扫描 + 运行观察），`--full` 追加受控实验（kill MediaProvider
   触发 FUSE 重挂，观察重建自愈、不再反复写 `/@sandbox failed`；若失败退避挡住自愈，脚本会在
   退避到期后最多手动触发 2 次模块修复、每次观察约 30 秒）。
-  真机（OnePlus PJZ110 / Android 17，v2.2.2 安装并重启后，2026-12-07）已回填：基础灰测
+  真机（Android 17 测试设备，v2.2.2 安装并重启后，2026-12-07）已回填：基础灰测
   PASS=31/0/0（多次）；`--full` 在 14:19/14:49 两次重挂后观察到 `沙箱重建`（共 7 次），
   期间 9 条 `沙箱僵死 reason=old-fuse` 均落在 kill 重挂窗口、重启应用后清除，无伪僵死/回滚。
   注意：本机 user0 FUSE 设备的 minor 均 <256（0:235/0:150/0:226），真机重建成功验证的是
@@ -370,10 +370,10 @@
 
 ## v2.2.3（versionCode 2230）：部分 ROM 读空白/发热与开机守护修复
 
-- **问题**：用户反馈部分 ROM（如 One UI 定制系统）上 v2.2.0 起“指定文件夹读取空白、读取都是空白”、手机发热；v2.1.0 正常。根因：v2.2.0 的 provider guard 允许目录匹配只小写 fd 路径、配置目录用原始大小写拼前缀，`DCIM/Download/Pictures` 等大写目录恒不匹配（v2.2.1/2.2.2 的 `q0.y()` 已修）；v2.2.2 仍保留 SD/UUID 外置卷误拒、`r.c` 预检不归一化、query 过滤 `relative_path=NULL` 误杀、owner/pending 缺失、缩略图仅 `pre==1` 豁免、`q0.k` UUID 判断写反（漏拦）等问题。发热是 guard 逐次 readlink/拼串/`Log.v` 与误拒重试的次生。② 开机后常需到 KSU WebUI 手动“重新守护”：service.sh 只等 6 秒写 `launch_failed`、supervisor stderr 丢 `/dev/null`、陈旧锁只看 pid、eventd 退出后 30 秒才重启。
+- **问题**：用户反馈部分 ROM 上 v2.2.0 起“指定文件夹读取空白、读取都是空白”、手机发热；v2.1.0 正常。根因：v2.2.0 的 provider guard 允许目录匹配只小写 fd 路径、配置目录用原始大小写拼前缀，`DCIM/Download/Pictures` 等大写目录恒不匹配（v2.2.1/2.2.2 的 `q0.y()` 已修）；v2.2.2 仍保留 SD/UUID 外置卷误拒、`r.c` 预检不归一化、query 过滤 `relative_path=NULL` 误杀、owner/pending 缺失、缩略图仅 `pre==1` 豁免、`q0.k` UUID 判断写反（漏拦）等问题。发热是 guard 逐次 readlink/拼串/`Log.v` 与误拒重试的次生。② 开机后常需到 KSU WebUI 手动“重新守护”：service.sh 只等 6 秒写 `launch_failed`、supervisor stderr 丢 `/dev/null`、陈旧锁只看 pid、eventd 退出后 30 秒才重启。
 - **修复（dex）**：`r.f` 归一化 `/sdcard`、`/mnt/media_rw`、`/mnt/runtime`、`/mnt/user/<卷>`；`r.d` 外置卷 fd 只在预检未知或 owner 命中时放行（round1 审阅 B1/B2 修正）、`pre==2` 放行、缩略图豁免 `pre!=0`、`Log.isLoggable` 门槛、`config==null` 早退；`r.c` 预检先归一化并补 own Android/media，非 emulated 外置卷改为“未知”并继续 `/file/<id>` fallback、最终交 fd 复核（原实现返回 0 直接拒，SD/UUID 公共媒体仍空白）；新增 `r.n` 查 `owner_package_name`（pending 行 owner 即调用包，同路径放行）；`q0.h` 允许集对齐 e/f/g/h 且 `relative_path IS NULL` 回退 `_data`；`q0.k` UUID 判断修正；`q0.d/q0.e` 修正 guard=0/log 语义；`q0.y` 拒绝路径 `/../`。
 - **修复（脚本）**：service.sh 20 秒等待、supervisor 判活、stderr 落 daemon.log、双失败才写 `launch_failed` 并一次自动重试；陈旧锁按 pid cmdline + boot_id 判定；supervisor 3 秒检测/5 秒重启、短命退出退避；`dev_of_path` 未知时 bind 前 fail-closed；rollback 写 failed + 180 秒退避；`boot_wait` 检测 boot_completed/存储可读后立即修复；启动写 ns/SELinux/FUSE 诊断到 daemon.log。
-- **验证方式**：① 静态：三套解码器（baksmali/androguard/jadx）+ 运行时 harness（ART DexClassLoader 反射调用 q0.k/r.f/q0.l/r.c/r.d/q0.h/r.n，含 SD/UUID 假卷、owner 行、缩略图 pre 矩阵；round1 复审后补 r.c 外置/fallback 与 r.d 外置 fd 的 e2e A/B）；② 构建：baksmali→smali 组装 115 类 101,308 B，回读逐指令一致、115/115 类加载；③ 多轮独立静态审阅（review r1/r1b/r2/r2b/r3/r3b，见 si-issue1/reports/）；④ A17 真机多轮（OnePlus PJZ110 / Android 17 / SI v29.0.1）：最终包安装+连续 4 次重启开机守护均自动 `mode=event reason=ok` 无 `launch_failed`；SI 隔离应用仅授权 DCIM 时 DCIMGrid-fullprobe `open=60/60、direct=9/9、query=92/151`（撤销 DCIM 授权时为 0/0，证明 allow/deny 两侧）；guard=1/log/0 的 A/B 与 SI dex 注入回滚/升级链实测；灰测基础 PASS=33/WARN=0/FAIL=0。
+- **验证方式**：① 静态：三套解码器（baksmali/androguard/jadx）+ 运行时 harness（ART DexClassLoader 反射调用 q0.k/r.f/q0.l/r.c/r.d/q0.h/r.n，含 SD/UUID 假卷、owner 行、缩略图 pre 矩阵；round1 复审后补 r.c 外置/fallback 与 r.d 外置 fd 的 e2e A/B）；② 构建：baksmali→smali 组装 115 类 101,308 B，回读逐指令一致、115/115 类加载；③ 多轮独立静态审阅（review r1/r1b/r2/r2b/r3/r3b，见 si-issue1/reports/）；④ A17 真机多轮（部分 ROM 测试设备 / Android 17 / SI v29.0.1）：最终包安装+连续 4 次重启开机守护均自动 `mode=event reason=ok` 无 `launch_failed`；SI 隔离应用仅授权 DCIM 时 DCIMGrid-fullprobe `open=60/60、direct=9/9、query=92/151`（撤销 DCIM 授权时为 0/0，证明 allow/deny 两侧）；guard=1/log/0 的 A/B 与 SI dex 注入回滚/升级链实测；灰测基础 PASS=33/WARN=0/FAIL=0。
 - **版本**：`v2.2.3` / `versionCode 2230`；`main.dex` 101,308 B / `791d8433…`（v2.2.2 为 100,172 B / `55703d62…`，可原地升级）。
 
 ## v2.2.4（versionCode 2240）：实验性多开/分身隔离支持
@@ -395,15 +395,40 @@
   `MULTIAPP_USERS=unknown` 可观测。SI 升级/文件未知时 `MULTIAPP_STATE=unsupported`，开机
   自动关闭：按 sha 扫描任意版本文件名的已知补丁反向还原、删开关记录；还原不完整时保留记录与
   备份并在 `multiapp.log` 提示。`restore --force` 才允许用备份整份恢复未知版本文件。
-- **验证方式**：R1 修复后真机只读复核——重启后模块 v2.2.4，`check` 为 `STATE=on /
-  RUNTIME=current`、运行中 SI 守护的 exe 哈希为补丁版，分身与机主实例的 mountinfo/隔离行为
+- **验证方式**：R1 修复后真机只读复核——重启后模块 v2.2.4，`check` 为 `MULTIAPP_STATE=on /
+  MULTIAPP_RUNTIME=current`、运行中 SI 守护的 exe 哈希为补丁版，分身与机主实例的 mountinfo/隔离行为
   符合预期，SI 启动日志无 fatal（见 [docs/multiapp.md](docs/multiapp.md) 第 8 节）；另有脚本
   回读 sha256、门禁拒绝、`disable`/`ensure` 与 10 键输出契约的单测覆盖。
 - **版本**：`v2.2.4` / `versionCode 2240`；`main.dex` 不变（101,308 B / `791d8433…`），
   默认行为不变。
 
+## v2.2.5（versionCode 2250）：分身用户 provider guard 路径归一化修复
+
+- **问题**：部分 ROM 的多开/分身应用运行在独立用户下（当前适配分身用户 999）；分身进程里的
+  MediaProvider 上报的 `_data`/fd 仍是机主空间路径 `/storage/emulated/0/...`，而 provider guard
+  用 `/storage/emulated/<用户>/` 拼允许目录前缀判定，分身用户对授权目录恒不匹配，表现为系统图片/
+  文件选择器、相册、缩略图读取已授权目录被误拒（guard=1 时误拒明显，guard=0 时正常）。按路径直读
+  仍取决于 SI 的允许目录挂载源，本版不改挂载侧。
+- **修复（dex）**：新增 `r.h(String,int)`：`user == 999` 且路径以 `/storage/emulated/0/` 开头时，
+  改写为 `/storage/emulated/999/` + 剩余路径；调用点 `r.c` 两处（`_data` 经 `r.f` 归一化后）与
+  `r.d` 一处（fd 路径复核前）。机主（user 0）及其它用户判定不变。dex 为 101,488 B /
+  `5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9`；v2.2.4 的 101,308 B /
+  `791d8433…` 识别为 `patched-legacy`，可先备份再原地升级。
+- **已知限制**：只适配分身用户 999；`q0.h` 对 `relative_path IS NULL` 行的 `_data LIKE` 兜底仍按
+  分身空间拼参数（设备实测该形态 0 条，无实害样本）；`/mnt/pass_through/` 未覆盖（待样本）；
+  `r.d` 的归一化分支仅静态验证。
+- **工程**：诊断脚本的 dex 版本标注修正；缺少原版备份时的升级/恢复提示改为可行路径；测试与发布
+  一致性校验补强（版本/哈希动态派生、旧补丁升级链、灰测包身份）。
+- **验证方式**：① 合成 harness（GuardProbe，设备 ART 反射调用 `r.h`/`r.c`/`r.d`）：clone uid 999
+  在 `_data` 为主空间路径、允许 DCIM 时 precheck 从 0 变 1，未授权目录仍 0，user 0 与 v2.2.4 基线
+  一致；② 部分 ROM 的外部反馈表明 v2.2.5 测试版使用稳定；③ 尚无本机真机分身应用端到端
+  （图库/选择器）回归，交由灰测补齐。
+- **版本**：`v2.2.5` / `versionCode 2250`；`main.dex` 101,488 B / `5e45e38d…`（上一公开版 v2.2.4
+  为 101,308 B / `791d8433…`，可原地升级）。
+
 ## 兼容与边界
 
 - Android 13~17、Magisk/KernelSU、FUSE 存储；
 - 13~16 按 AOSP/toybox 源码核对，17 实机验证；
-- 仅主用户；工作资料/多用户不支持；不恢复已删除数据。
+- 挂载自愈仅主用户；工作资料/多用户不支持；实验性多开/分身隔离只适配分身用户 999（默认关闭）；
+  不恢复已删除数据。

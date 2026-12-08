@@ -42,33 +42,88 @@ sha_of() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
 size_of() { wc -c < "$1" 2>/dev/null | tr -d '[:space:]'; }
 
 ASSET_SHA=$(sha_of "$ASSET_REAL")
-PATCH_SHA_EXPECT=5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9
+# C01/C18：当前补丁身份一律从仓库资产动态派生（sha256sum / wc -c），不在本测试里写死哈希/大小。
+PATCH_SIZE_EXPECT=$(size_of "$ASSET_REAL")
+PATCH_SHA_EXPECT=$ASSET_SHA
+# 原版（SI v29.0.1）与 1.5.8 旧补丁是历史身份，CI 无法从当前资产派生；仍内置用于校验脚本常量。
 ORIGINAL_SHA_EXPECT=a407674bba778267bac3d50bbdf528fa72fc219f46ef0463ad91bc58a56e82b9
-PATCH_SIZE_EXPECT=101488
 ORIGINAL_SIZE_EXPECT=90740
 LEGACY_SHA_EXPECT=5413a01b6c49f360f3851af60be8820fcb8a4595d0c15697fcebac88b6d73891
 LEGACY_SIZE_EXPECT=88336
+# v2.2.3/v2.2.4 旧链身份：脚本必须识别并允许原地升级（C17；fixture 用 SI_TEST 钩子注入）。
+PREV223_SHA_EXPECT=791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1
+PREV223_SIZE_EXPECT=101308
+
+# C01/C18：当前版本/versionCode 从 module.prop 动态派生；README/CHANGELOG/update.json 断言都用它们。
+V=$(sed -n 's/^version=//p' module.prop 2>/dev/null | head -1)
+VC=$(sed -n 's/^versionCode=//p' module.prop 2>/dev/null | head -1)
+VER=${V#v}
+case "$VER" in
+  ''|.*|*.|*..*|*[!0-9.]*) VER_OK=0 ;;
+  *) VER_OK=1 ;;
+esac
+VER_MAJOR=${VER%%.*}
+VER_REST=${VER#*.}
+case "$VER_REST" in
+  *.*) VER_MINOR=${VER_REST%%.*}; VER_TAIL=${VER_REST#*.} ;;
+  *)   VER_MINOR=$VER_REST; VER_TAIL= ;;
+esac
+case "$VER_TAIL" in
+  '')  VER_PATCH=; VER_MICRO= ;;
+  *.*) VER_PATCH=${VER_TAIL%%.*}; VER_MICRO=${VER_TAIL#*.} ;;
+  *)   VER_PATCH=$VER_TAIL; VER_MICRO= ;;
+esac
+if [ "$VER_OK" = 1 ]; then
+  _VMA=${VER_MAJOR:-0}; _VMI=${VER_MINOR:-0}; _VPA=${VER_PATCH:-0}; _VMC=${VER_MICRO:-0}
+  if [ -n "$VER_MICRO" ]; then
+    VC_EXPECT=$((_VMA * 1000 + _VMI * 100 + _VPA * 10 + _VMC))
+  elif [ -z "$VER_PATCH" ] || [ "$_VMA" -ge 2 ]; then
+    VC_EXPECT=$((_VMA * 1000 + _VMI * 100))
+    [ -z "$VER_PATCH" ] || VC_EXPECT=$((VC_EXPECT + _VPA * 10))
+  else
+    VC_EXPECT=$((_VMA * 100 + _VMI * 10 + _VPA))
+  fi
+  # 与 tools/build.sh 的发布 tag 规则一致：patch/micro 缺省或为 0 → 两段 tag，否则完整 version。
+  if { [ -z "$VER_PATCH" ] || [ "$VER_PATCH" = 0 ]; } \
+     && { [ -z "$VER_MICRO" ] || [ "$VER_MICRO" = 0 ]; }; then
+    V_TAG=v$VER_MAJOR.$VER_MINOR
+  else
+    V_TAG=$V
+  fi
+else
+  VC_EXPECT=invalid
+  V_TAG=invalid
+fi
+# README 的千位分隔大小（如 101488 → 101,488）。
+PATCH_SIZE_COMMA=$(printf '%s\n' "$PATCH_SIZE_EXPECT" | sed 's/\([0-9]\)\([0-9]\{3\}\)$/\1,\2/')
 
 # ---------- 0) 仓库资产 / module.prop / 版本 ----------
 [ -f "$ASSET_REAL" ] && ok "兼容性检测资产存在" || bad "兼容性检测资产不存在：$ASSET_REAL"
-[ "$ASSET_SHA" = "$PATCH_SHA_EXPECT" ] && ok "兼容性检测资产 sha256 正确" \
-  || bad "兼容性检测资产 sha256 不对：$ASSET_SHA"
-[ "$(size_of "$ASSET_REAL")" = "$PATCH_SIZE_EXPECT" ] && ok "兼容性检测资产大小 101488 B" \
-  || bad "兼容性检测资产大小不对：$(size_of "$ASSET_REAL")"
+[ -n "$ASSET_SHA" ] && [ "${#ASSET_SHA}" = 64 ] \
+  && ok "兼容性检测资产 sha256 可读（动态派生）" \
+  || bad "读不到兼容性检测资产 sha256（需要 sha256sum）：[$ASSET_SHA]"
+case "$PATCH_SIZE_EXPECT" in
+  ''|*[!0-9]*) bad "读不到兼容性检测资产大小：[$PATCH_SIZE_EXPECT]" ;;
+  *) ok "兼容性检测资产大小 ${PATCH_SIZE_EXPECT} B（动态派生）" ;;
+esac
 extra_asset=0
 for _f in assets/*; do
   [ "$_f" = "assets/main.dex" ] || extra_asset=1
 done
 [ "$extra_asset" = 0 ] && ok "assets 只有 main.dex（没有 server-v355.dex）" \
   || bad "assets 里混入了其它文件"
-grep -q "ORIGINAL_SHA=$ORIGINAL_SHA_EXPECT" "$PATCH" \
-  && ok "脚本原版 sha256 常量正确" || bad "脚本原版 sha256 常量不对"
-grep -q "ORIGINAL_SIZE=$ORIGINAL_SIZE_EXPECT" "$PATCH" \
-  && ok "脚本原版大小常量正确" || bad "脚本原版大小常量不对"
-grep -q "PATCH_SHA=$PATCH_SHA_EXPECT" "$PATCH" \
-  && ok "脚本通用 dex sha256 常量正确" || bad "脚本通用 dex sha256 常量不对"
-grep -q "PATCH_SIZE=$PATCH_SIZE_EXPECT" "$PATCH" \
-  && ok "脚本通用 dex 大小常量正确" || bad "脚本通用 dex 大小常量不对"
+if [ -n "$ASSET_SHA" ] && [ -n "$PATCH_SIZE_EXPECT" ]; then
+  grep -q "ORIGINAL_SHA=$ORIGINAL_SHA_EXPECT" "$PATCH" \
+    && ok "脚本原版 sha256 常量正确" || bad "脚本原版 sha256 常量不对"
+  grep -q "ORIGINAL_SIZE=$ORIGINAL_SIZE_EXPECT" "$PATCH" \
+    && ok "脚本原版大小常量正确" || bad "脚本原版大小常量不对"
+  grep -q "PATCH_SHA=$PATCH_SHA_EXPECT" "$PATCH" \
+    && ok "脚本通用 dex sha256 与 assets/main.dex 一致" || bad "脚本通用 dex sha256 常量不对"
+  grep -q "PATCH_SIZE=$PATCH_SIZE_EXPECT" "$PATCH" \
+    && ok "脚本通用 dex 大小与 assets/main.dex 一致" || bad "脚本通用 dex 大小常量不对"
+else
+  bad "无法从 assets/main.dex 派生哈希/大小，跳过脚本常量校验"
+fi
 grep -q "^LEGACY_PATCH_SHA=$LEGACY_SHA_EXPECT$" "$PATCH" \
   && ok "脚本识别 1.5.8 旧补丁 sha" || bad "脚本 LEGACY_PATCH_SHA 不对"
 grep -q "^LEGACY_PATCH_SIZE=$LEGACY_SIZE_EXPECT$" "$PATCH" \
@@ -78,10 +133,14 @@ grep -q '^PREV_PATCH_SHA_V22=5e342a662f9e553ee7ce4dd666cac3de46b2cb08f86d25d0f76
   && ok "脚本识别 v2.2.0 通用 dex（可升级）" || bad "脚本没识别 v2.2.0 通用 dex"
 grep -q '^PREV_PATCH_SHA_V222=55703d620c3deab81122651289ce77730aebda9464a75d501df0069f044d108c$' "$PATCH" \
   && grep -q '^PREV_PATCH_SIZE_V222=100172$' "$PATCH" \
-  && grep -q 'PREV_PATCH_SHA_V222' "$PATCH" \
-  && ok "脚本识别 v2.2.2 通用 dex（可升级）" || bad "脚本没识别 v2.2.2 通用 dex"
-grep -q '^version=v2.2.4$' module.prop && grep -q '^versionCode=2240$' module.prop \
-  && ok "module.prop 版本 v2.2.4 / 2240" || bad "module.prop 版本不对"
+  && grep -q "^PREV_PATCH_SHA_V223=$PREV223_SHA_EXPECT$" "$PATCH" \
+  && grep -q "^PREV_PATCH_SIZE_V223=$PREV223_SIZE_EXPECT$" "$PATCH" \
+  && ok "脚本识别 v2.2.2 通用 dex 与 v2.2.3/v2.2.4 旧链（可升级）" \
+  || bad "脚本没识别 v2.2.2 通用 dex 或 v2.2.3/v2.2.4 旧链"
+[ "$VER_OK" = 1 ] && ok "module.prop 版本格式 vX.Y[.Z[.M]]（$V）" \
+  || bad "module.prop 版本格式不对：[$V]"
+[ "$VC" = "$VC_EXPECT" ] && ok "module.prop versionCode 与 version 一致（$V ↔ $VC）" \
+  || bad "module.prop versionCode 与 version 不一致：$V 应为 $VC_EXPECT，实际 [$VC]"
 grep -q '^siPatchModule=zygisk-storage-isolation$' module.prop \
   && ok "module.prop 提供 siPatchModule" || bad "module.prop 缺少 siPatchModule"
 grep -q '^siPatchTarget=main.dex$' module.prop \
@@ -90,10 +149,12 @@ grep -q '^siPatchVersion=v29.0.1$' module.prop && grep -q '^siPatchVersionCode=8
   && ok "module.prop 提供模块版本 v29.0.1/89" || bad "module.prop 缺少模块版本字段"
 ! grep -q '^siPatchServer=' module.prop && ok "module.prop 去掉 siPatchServer" \
   || bad "module.prop 仍有 siPatchServer"
-grep -q '"version": "v2.2.4"' update.json && grep -q '"versionCode": 2240' update.json \
-  && ok "update.json 指向 v2.2.4/2240" || bad "update.json 版本不对"
-grep -q 'releases/download/v2.2.4/si-mount-fix.zip' update.json \
-  && ok "update.json 指向 v2.2.4 release tag" || bad "update.json zipUrl 不对"
+grep -q "\"version\": \"$V\"" update.json && grep -q "\"versionCode\": $VC" update.json \
+  && ok "update.json 与 module.prop 版本一致（$V/$VC）" \
+  || bad "update.json 版本与 module.prop 不一致（应为 $V/$VC）"
+grep -q "releases/download/$V_TAG/si-mount-fix.zip" update.json \
+  && ok "update.json 指向 $V_TAG release tag" \
+  || bad "update.json zipUrl 不对（应为 $V_TAG）"
 grep -q 'raw/main/CHANGELOG.md' update.json \
   && ok "update.json changelog 指向 main" || bad "update.json changelog 不对"
 
@@ -119,7 +180,12 @@ if grep -q 'kill -0' "$PATCH"; then
 else
   bad "锁检查没有使用 kill -0"
 fi
-ok "si-patch.sh 没有 server 重启/等待逻辑"
+# NEW-REL-02：原先是恒真断言，改为真实扫描“重启/杀进程”残留（覆盖 killall/pkill 等未单列的写法）。
+if grep -Eq 'restart|killall|pkill' "$PATCH"; then
+  bad "si-patch.sh 仍含 server 重启/杀进程逻辑"
+else
+  ok "si-patch.sh 没有 server 重启/杀进程逻辑"
+fi
 if grep -q 'server-v355' "$PATCH"; then bad "si-patch.sh 仍引用 server-v355"; else
   ok "si-patch.sh 不再引用 server-v355"
 fi
@@ -131,6 +197,12 @@ ORIG_SIZE=$(size_of "$T/original.bin")
 printf 'fake legacy community main.dex fixture\n' > "$T/legacy.bin"
 LEGACY_SHA=$(sha_of "$T/legacy.bin")
 LEGACY_SIZE=$(size_of "$T/legacy.bin")
+# C17：v2.2.3/v2.2.4 旧链 fixture（真实 101,308 B dex 不在 CI 里，用 SI_TEST 钩子注入身份）。
+printf 'fake v2.2.3/v2.2.4 legacy chain main.dex fixture\n' > "$T/prev223.bin"
+# C17：CI 无法复现 101,308 B / 791d8433 的真实 v2.2.3/v2.2.4 dex，
+# 用 si-patch.sh 的 SI_TEST 钩子把历史链身份指向 fixture（仅在用例里赋值）。
+PREV223_SHA=
+PREV223_SIZE=
 SDK=37
 BOOT_ID=boot-test
 CP_OVERRIDE=
@@ -155,6 +227,7 @@ run_patch() {
     SI_PATCH_ASSET=$ASSET_OVERRIDE SI_PATCH_SDK=$SDK \
     SI_PATCH_ORIGINAL_SHA=$ORIG_SHA SI_PATCH_ORIGINAL_SIZE=$ORIG_SIZE \
     SI_PATCH_LEGACY_SHA=$LEGACY_SHA SI_PATCH_LEGACY_SIZE=$LEGACY_SIZE \
+    SI_PATCH_PREV223_SHA=$PREV223_SHA SI_PATCH_PREV223_SIZE=$PREV223_SIZE \
     SI_PATCH_BOOT_ID=$BOOT_ID SI_PATCH_CP=$CP_OVERRIDE SI_PATCH_CHOWN=$CHOWN_OVERRIDE \
     SI_PATCH_PRELOCK_SLEEP=$PRELOCK_SLEEP SI_PATCH_PRELOCK_MARK=$PRELOCK_MARK \
     SI_PATCH_CORRUPT_AFTER_MV=$CORRUPT_MARK \
@@ -193,6 +266,11 @@ reset_legacy() {
   chmod 600 "$TARGET_DIR/main.dex"
   write_prop
 }
+reset_prev223() {
+  cp "$T/prev223.bin" "$TARGET_DIR/main.dex" || exit 1
+  chmod 600 "$TARGET_DIR/main.dex"
+  write_prop
+}
 reset_unknown() {
   printf 'unknown main.dex fixture\n' > "$TARGET_DIR/main.dex" || exit 1
   chmod 600 "$TARGET_DIR/main.dex"
@@ -223,6 +301,8 @@ reset_hooks() {
   PRELOCK_SLEEP=
   PRELOCK_MARK=
   CORRUPT_MARK=
+  PREV223_SHA=
+  PREV223_SIZE=
   SDK=37
   BOOT_ID=boot-test
   write_prop
@@ -415,7 +495,8 @@ has "$OUT" '旧版注入' && ok "status 说明旧版注入" \
 run_capture restore
 [ "$RC" != 0 ] && ok "1.5.8 旧补丁无原版备份 restore 拒绝" \
   || bad "1.5.8 旧补丁无原版备份 restore 仍成功"
-has "$ERR" '缺少原版备份，可先升级到通用版' && ok "无原版备份提示可先升级" \
+has "$ERR" '缺少原版备份，无法恢复原版' && has "$ERR" '可升级到通用版继续使用' \
+  && ok "无原版备份提示给出真实可行路径（C14）" \
   || bad "无原版备份提示不对：$ERR"
 [ "$(target_sha)" = "$LEGACY_SHA" ] && ok "无原版备份拒绝后目标未动" \
   || bad "无原版备份拒绝后目标被改"
@@ -484,6 +565,104 @@ run_capture check
 reset_hooks
 clean_data
 
+# ---------- 3c) v2.2.3/v2.2.4 旧链（PREV223） ----------
+# C17：真实旧 dex（101,308 B / 791d8433）不在 CI 里，用 si-patch.sh 的 SI_TEST 钩子
+# （SI_PATCH_PREV223_SHA/SIZE）把历史链身份指向 fixture，覆盖检测/升级/回滚/恢复/无备份提示。
+PREV223_SHA=$(sha_of "$T/prev223.bin")
+PREV223_SIZE=$(size_of "$T/prev223.bin")
+[ -n "$PREV223_SHA" ] && [ -n "$PREV223_SIZE" ] \
+  && ok "V223 旧链 fixture 就绪" || bad "V223 旧链 fixture 读取失败"
+
+# 3c-1) 检测：patched-legacy + LEGACY=1 + 实际大小/sha
+reset_hooks
+clean_data
+PREV223_SHA=$(sha_of "$T/prev223.bin")
+PREV223_SIZE=$(size_of "$T/prev223.bin")
+reset_prev223
+run_capture check
+[ "$(kv STATE)" = patched-legacy ] && ok "V223 旧链判为 patched-legacy" \
+  || bad "V223 旧链状态不对：$(kv STATE)"
+[ "$(kv LEGACY)" = 1 ] && ok "V223 旧链 LEGACY=1" \
+  || bad "V223 旧链 LEGACY 不对：$(kv LEGACY)"
+[ "$(kv SIZE)" = "$PREV223_SIZE" ] && [ "$(kv SHA)" = "$PREV223_SHA" ] \
+  && ok "V223 旧链输出实际大小/sha" \
+  || bad "V223 旧链大小/sha 不对：$(kv SIZE)/$(kv SHA)"
+[ "$(kv BACKUP_OK)" = 0 ] && ok "V223 旧链初始没有原版备份" \
+  || bad "V223 旧链初始 BACKUP_OK 不对：$(kv BACKUP_OK)"
+run_capture status
+has "$OUT" '旧版注入' && ok "V223 旧链 status 说明旧版注入" \
+  || bad "V223 旧链 status 没说明旧版注入：$OUT"
+run_capture restore
+[ "$RC" != 0 ] && ok "V223 旧链无原版备份 restore 拒绝" \
+  || bad "V223 旧链无原版备份 restore 仍成功"
+has "$ERR" '缺少原版备份，无法恢复原版' && ok "V223 旧链无原版备份提示明确" \
+  || bad "V223 旧链无原版备份提示不对：$ERR"
+[ "$(target_sha)" = "$PREV223_SHA" ] && ok "V223 旧链拒绝恢复后目标未动" \
+  || bad "V223 旧链拒绝恢复后目标被改"
+
+# 3c-2) 升级：目标换成当前通用 dex，旧链备份 600，日志 APPLY-LEGACY 带 from=旧链身份
+run_capture apply
+[ "$RC" = 0 ] && ok "V223 旧链允许升级到当前通用版" \
+  || bad "V223 旧链升级失败（$RC）：$ERR"
+[ "$(target_sha)" = "$PATCH_SHA_EXPECT" ] && ok "V223 升级后目标是当前通用 dex" \
+  || bad "V223 升级后目标不对：$(target_sha)"
+[ "$(backup_count)" = 1 ] && ok "V223 升级产生 1 份旧链备份" \
+  || bad "V223 升级后备份数不对：$(backup_count)"
+_lb=$(latest_backup)
+case "${_lb##*/}" in
+  main.dex.legacy.*) ok "V223 旧链备份名为 main.dex.legacy.<时间戳>" ;;
+  *) bad "V223 旧链备份名不对：$_lb" ;;
+esac
+[ -n "$_lb" ] && [ "$(sha_of "$_lb")" = "$PREV223_SHA" ] \
+  && ok "V223 旧链备份内容正确" || bad "V223 旧链备份内容不对：$_lb"
+[ "$(stat -c %a "$_lb" 2>/dev/null)" = 600 ] && ok "V223 旧链备份权限 600" \
+  || bad "V223 旧链备份权限不对：$(stat -c %a "$_lb" 2>/dev/null)"
+grep -q "APPLY-LEGACY .*from=$PREV223_SHA to=$PATCH_SHA_EXPECT" "$DATA/patch.log" 2>/dev/null \
+  && ok "V223 升级写入 APPLY-LEGACY 日志（含旧链身份）" \
+  || bad "V223 升级没有 APPLY-LEGACY 日志（from=旧链身份）"
+run_capture check
+[ "$(kv STATE)" = patched ] && [ "$(kv LEGACY)" = 0 ] \
+  && ok "V223 升级后 STATE=patched / LEGACY=0" \
+  || bad "V223 升级后状态不对：$(kv STATE)/$(kv LEGACY)"
+
+# 3c-3) 升级写入失败 → 回滚到旧链
+reset_hooks
+clean_data
+PREV223_SHA=$(sha_of "$T/prev223.bin")
+PREV223_SIZE=$(size_of "$T/prev223.bin")
+reset_prev223
+CORRUPT_MARK=$T/corrupt-prev223
+run_capture apply
+[ "$RC" != 0 ] && ok "V223 升级写入失败时返回失败" \
+  || bad "V223 升级写入失败却返回成功"
+has "$ERR" '已回滚到 旧版' && ok "V223 升级失败回滚到旧链" \
+  || bad "V223 升级失败没回滚到旧链：$ERR"
+[ "$(target_sha)" = "$PREV223_SHA" ] && ok "V223 回滚后目标仍是旧链" \
+  || bad "V223 回滚后目标不对：$(target_sha)"
+
+# 3c-4) 有原版备份时 restore 回原版（并写 RESTORE-LEGACY 日志）
+reset_hooks
+clean_data
+reset_original
+run_capture apply
+[ "$RC" = 0 ] && ok "V223 恢复用例准备原版备份" \
+  || bad "V223 恢复用例准备失败：$ERR"
+PREV223_SHA=$(sha_of "$T/prev223.bin")
+PREV223_SIZE=$(size_of "$T/prev223.bin")
+reset_prev223
+run_capture check
+[ "$(kv STATE)" = patched-legacy ] && [ "$(kv BACKUP_OK)" = 1 ] \
+  && ok "V223 旧链且有有效原版备份" \
+  || bad "V223 旧链备份状态不对：$(kv STATE)/$(kv BACKUP_OK)"
+run_capture restore
+[ "$RC" = 0 ] && ok "V223 旧链可 restore 回原版" || bad "V223 旧链 restore 失败（$RC）：$ERR"
+[ "$(target_sha)" = "$ORIG_SHA" ] && ok "V223 旧链恢复后回到原版" \
+  || bad "V223 旧链恢复后哈希不对"
+grep -q 'RESTORE-LEGACY' "$DATA/patch.log" 2>/dev/null \
+  && ok "V223 恢复写入 RESTORE-LEGACY 日志" || bad "V223 恢复没有 RESTORE-LEGACY 日志"
+reset_hooks
+clean_data
+
 # ---------- 4) unknown 拒绝 ----------
 reset_hooks
 clean_data
@@ -500,8 +679,13 @@ has "$OUT" '版本/哈希不匹配' && ok "status 显示版本/哈希不匹配" 
 run_capture apply
 [ "$RC" != 0 ] && ok "unknown apply 拒绝" || bad "unknown apply 没有拒绝"
 has "$ERR" '已拒绝操作' && ok "unknown 拒绝原因明确" || bad "unknown 拒绝原因不清：$ERR"
-has "$ERR" 'restore --force' && ok "unknown 提示先 restore --force" \
-  || bad "unknown 没有提示 restore --force：$ERR"
+has "$ERR" '只在已有原版备份时可用' && ok "unknown 无备份时说明 restore --force 的真实前提（C14）" \
+  || bad "unknown 无备份提示不对：$ERR"
+case "$ERR" in
+  *'可先 restore --force 恢复原版，再 apply'*)
+    bad "unknown 无备份仍把 restore --force 当作可行操作（C14 回归）：$ERR" ;;
+  *) ok "unknown 无备份不再引导执行 restore --force（C14）" ;;
+esac
 [ "$(target_sha)" = "$reset_sha" ] && ok "unknown 没动目标" || bad "unknown 改动了目标"
 run_capture restore
 [ "$RC" != 0 ] && ok "unknown 且无备份 restore 拒绝" || bad "unknown restore 没有拒绝"
@@ -618,7 +802,7 @@ run_capture_umask apply
 [ "$RC" = 0 ] && ok "umask 022 下 apply 成功" || bad "umask 022 下 apply 失败：$ERR"
 [ "$(target_sha)" = "$PATCH_SHA_EXPECT" ] && ok "目标已换成补丁 main.dex" \
   || bad "目标哈希不是补丁：$(target_sha)"
-[ "$(target_size)" = "$PATCH_SIZE_EXPECT" ] && ok "目标大小 92856 B" \
+[ "$(target_size)" = "$PATCH_SIZE_EXPECT" ] && ok "目标大小 ${PATCH_SIZE_EXPECT} B" \
   || bad "目标大小不对：$(target_size)"
 [ -f "$DATA/patch-pending-reboot" ] && [ "$(cat "$DATA/patch-pending-reboot" 2>/dev/null)" = "$BOOT_ID" ] \
   && ok "apply 写入待重启标记（当前 boot id）" || bad "apply 没有写入待重启标记"
@@ -659,8 +843,13 @@ BOOT_ID=boot-rebooted
 run_capture check
 [ "$(kv PENDING_REBOOT)" = 0 ] && ok "boot id 变化后 PENDING_REBOOT=0" \
   || bad "重启后 PENDING_REBOOT 不对：$(kv PENDING_REBOOT)"
-[ ! -f "$DATA/patch-pending-reboot" ] && ok "boot id 变化后待重启标记已删除" \
-  || bad "重启后待重启标记仍在"
+[ -f "$DATA/patch-pending-reboot" ] \
+  && ok "check/status 只读：重启后不删除过期待重启标记（N2）" \
+  || bad "check 在只读路径删除了待重启标记（N2 回归）"
+run_capture apply
+[ "$RC" = 0 ] && [ ! -f "$DATA/patch-pending-reboot" ] \
+  && ok "写路径（apply）清理过期待重启标记（N2）" \
+  || bad "写路径没有清理过期待重启标记（RC=$RC）"
 BOOT_ID=boot-test
 run_capture apply
 [ "$RC" = 0 ] && ok "已 patched apply 返回成功" || bad "已 patched apply 失败（$RC）"
@@ -717,6 +906,15 @@ run_capture check
   && ok "unknown 且存在有效原版备份" || bad "unknown 备份状态不对：$(kv STATE)/$(kv BACKUP_OK)"
 run_capture status
 has "$OUT" '可强制恢复' && ok "status 提示可强制恢复" || bad "status 没提示强制恢复：$OUT"
+# 版本匹配时 restore --force 可达，apply 的 unknown 提示才允许引导它（与 12c 的版本不匹配分支对照）。
+run_capture apply
+[ "$RC" = 3 ] && ok "unknown+有效备份且版本匹配时 apply 仍拒绝（rc3）" \
+  || bad "unknown+有效备份时 apply 退出码不对：$RC"
+has "$ERR" '可先 restore --force 恢复原版，再 apply' \
+  && ok "unknown+有效备份且版本匹配时提示 restore --force 可达" \
+  || bad "unknown+有效备份时没有提示可恢复：$ERR"
+[ "$(target_sha)" != "$ORIG_SHA" ] && ok "unknown+有效备份时 apply 没动目标" \
+  || bad "unknown+有效备份时 apply 改了目标"
 run_capture restore
 [ "$RC" != 0 ] && ok "unknown 不带 --force 拒绝" || bad "unknown 不带 --force 仍恢复"
 has "$ERR" '--force' && ok "提示需要 --force" || bad "没提示 --force：$ERR"
@@ -749,6 +947,44 @@ has "$ERR" '版本不匹配' && ok "强制恢复报错提示版本不匹配" \
   || bad "强制恢复没提示版本不匹配：$ERR"
 [ "$(target_sha)" = "$PATCH_SHA_EXPECT" ] && ok "版本不匹配强制恢复没动目标" \
   || bad "版本不匹配强制恢复动了目标"
+reset_hooks
+clean_data
+
+# ---------- 12c) unknown + 有效备份 + 模块版本不匹配：提示不能是死路（O-02） ----------
+reset_hooks
+clean_data
+reset_original
+run_capture apply
+[ "$RC" = 0 ] && ok "为 unknown+备份+版本不匹配用例准备补丁版和备份" \
+  || bad "unknown+备份+版本不匹配用例准备失败：$ERR"
+reset_unknown
+write_prop v29.0.0 88
+run_capture check
+[ "$(kv STATE)" = unknown ] && [ "$(kv SI_MATCH)" = 0 ] && [ "$(kv BACKUP_OK)" = 1 ] \
+  && ok "unknown+有效备份+版本不匹配夹具就绪" \
+  || bad "unknown+备份+版本不匹配夹具不对：$(kv STATE)/$(kv SI_MATCH)/$(kv BACKUP_OK)"
+run_capture apply
+[ "$RC" = 3 ] && ok "unknown+备份+版本不匹配 apply 仍拒绝（rc3）" \
+  || bad "unknown+备份+版本不匹配 apply 退出码不对：$RC"
+has "$ERR" '当前文件未知且 zygisk-storage-isolation 版本不匹配' \
+  && ok "O-02 提示说明当前文件未知且版本不匹配" \
+  || bad "O-02 提示没说明版本不匹配：$ERR"
+has "$ERR" '无法用原版备份还原' && ok "O-02 提示说明无法用原版备份还原" \
+  || bad "O-02 提示没说明无法还原：$ERR"
+has "$ERR" '请先确认/恢复 SI 版本' && ok "O-02 提示给出确认/恢复 SI 版本的出口" \
+  || bad "O-02 提示没有可行出口：$ERR"
+case "$ERR" in
+  *'可先 restore --force 恢复原版，再 apply'*)
+    bad "O-02 仍把 restore --force 当作可行操作（版本门禁会拒绝，死路）：$ERR" ;;
+  *) ok "O-02 不再引导用户执行会被版本门禁拒绝的 restore --force" ;;
+esac
+[ "$(target_sha)" != "$ORIG_SHA" ] && ok "O-02 拒绝时目标未动" || bad "O-02 拒绝时目标被改"
+# 佐证死路真实存在：此时 restore --force 仍被版本门禁拒绝（fail-closed，不是本用例要放松的行为）。
+run_capture restore --force
+[ "$RC" != 0 ] && ok "O-02 佐证：版本不匹配时 restore --force 仍被拒绝" \
+  || bad "O-02 佐证：版本不匹配时 restore --force 竟然成功"
+has "$ERR" '版本不匹配' && ok "O-02 佐证：restore --force 拒绝原因是版本不匹配" \
+  || bad "O-02 佐证：restore --force 拒绝原因不清：$ERR"
 reset_hooks
 clean_data
 
@@ -816,6 +1052,57 @@ has "$_bg_out" '无需重复' && ok "持锁后发现已 patched 走 no-op" \
 [ "$(backup_count)" = 0 ] && ok "持锁后重查没有产生新备份" \
   || bad "持锁后重查产生了备份：$(backup_count)"
 reset_original
+
+# ---------- 15b) C13：预检为历史链旧版 → 持锁前目标被换成默认 1.5.8 旧版 ----------
+# 修复前 collect_state 不在每次开始时复位旧版身份：第二轮检测会继续用上一轮命中的
+# V223 身份比对，把合法的 1.5.8 旧版判成 unknown 并拒绝（fail-safe 但误拒）；
+# 修复后第二轮重新识别 1.5.8 旧版并原地升级。
+reset_hooks
+clean_data
+PREV223_SHA=$(sha_of "$T/prev223.bin")
+PREV223_SIZE=$(size_of "$T/prev223.bin")
+cp "$T/prev223.bin" "$TARGET_DIR/main.dex" || exit 1
+chmod 600 "$TARGET_DIR/main.dex"
+write_prop
+rm -f "$T/c13.mark"
+PRELOCK_SLEEP=2
+PRELOCK_MARK=$T/c13.mark
+( run_patch apply >"$T/c13.out" 2>"$T/c13.err"; echo $? >"$T/c13.rc" ) &
+_bg=$!
+_i=0
+while [ ! -e "$T/c13.mark" ] && [ "$_i" -lt 40 ]; do
+  sleep 0.1
+  _i=$((_i + 1))
+done
+if [ -e "$T/c13.mark" ]; then
+  ok "C13 竞态用例进入持锁前测试窗口"
+else
+  bad "C13 竞态用例没有进入持锁前测试窗口"
+fi
+# 持锁前把目标从 V223 旧链换成默认 1.5.8 旧版（两者都是 patched-legacy，身份不同）。
+cp "$T/legacy.bin" "$TARGET_DIR/main.dex" || exit 1
+chmod 600 "$TARGET_DIR/main.dex"
+wait "$_bg"
+_c13_rc=$(cat "$T/c13.rc" 2>/dev/null)
+_c13_out=$(cat "$T/c13.out" 2>/dev/null)
+_c13_err=$(cat "$T/c13.err" 2>/dev/null)
+PRELOCK_SLEEP=
+PRELOCK_MARK=
+[ "$_c13_rc" = 0 ] && ok "C13 竞态：持锁后识别 1.5.8 旧版并成功升级" \
+  || bad "C13 竞态：apply 失败（rc=$_c13_rc）：$_c13_err"
+has "$_c13_out" '已从旧版升级到通用版' && ok "C13 竞态：输出旧版升级文案" \
+  || bad "C13 竞态：没有旧版升级文案：$_c13_out"
+[ "$(target_sha)" = "$PATCH_SHA_EXPECT" ] && ok "C13 竞态：目标是通用版" \
+  || bad "C13 竞态：目标不是通用版：$(target_sha)"
+grep -q "APPLY-LEGACY .*from=$LEGACY_SHA to=" "$DATA/patch.log" 2>/dev/null \
+  && ok "C13 竞态：APPLY-LEGACY 记录的是持锁后实际旧版身份" \
+  || bad "C13 竞态：APPLY-LEGACY 日志不对：$(cat "$DATA/patch.log" 2>/dev/null)"
+_c13_bk=$(latest_backup)
+[ -n "$_c13_bk" ] && [ "$(sha_of "$_c13_bk")" = "$LEGACY_SHA" ] \
+  && ok "C13 竞态：备份的是持锁后实际的 1.5.8 旧版" \
+  || bad "C13 竞态：备份内容不对：$_c13_bk"
+reset_hooks
+clean_data
 
 # ---------- 16) 并发锁 ----------
 reset_hooks
@@ -1208,7 +1495,7 @@ grep -q 'function syncTopButtons' webroot/index.html \
   && grep -q 'state.actionBusy' webroot/index.html \
   && grep -q "beginAction(key)" webroot/index.html \
   && ok "按钮独立 busy" || bad "仍不是独立 busy"
-if grep -q 'state.patchBusy\|function setBusy\|setBusy(' webroot/index.html; then
+if grep -Eq 'state\.patchBusy|function setBusy|setBusy\(' webroot/index.html; then
   bad "仍有全局 patchBusy/setBusy"
 else
   ok "已移除全局 patchBusy/setBusy"
@@ -1262,7 +1549,7 @@ grep -q '.btn.act-btn{height:44px;min-width:120px;padding:0 16px;font-size:13.5p
   && grep -q '#patchCard .fold-summary .pill{font-size:11.5px;padding:3px 9px}' webroot/index.html \
   && grep -q '.fold-main{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}' webroot/index.html \
   && ok "按钮同尺寸/检查耗时独立行/折叠摘要右对齐 CSS" || bad "按钮/折叠摘要 CSS 未归一化"
-if grep -q '\.patch-actions{\|\.patch-check-row{' webroot/index.html; then
+if grep -Eq '\.patch-actions\{|\.patch-check-row\{' webroot/index.html; then
   bad "仍存在单独的 patch-actions/patch-check-row 网格规则"
 else
   ok "补丁网格没有单独的一套 CSS"
@@ -1298,12 +1585,12 @@ grep -q 'bits.unshift(patchSdkText(p))' webroot/index.html \
   && ! grep -q 'patchCapsText' webroot/index.html \
   && ok "检测详情只留 SDK/模块信息，能力清单独立渲染不重复" \
   || bad "检测详情仍重复能力清单"
-if grep -q "sdk !== '37'\|state.patchSdk === '37'\|state.patchSdk !== '37'\|p.sdk === '37'" webroot/index.html; then
+if grep -Eq "sdk !== '37'|state\.patchSdk === '37'|state\.patchSdk !== '37'|p\.sdk === '37'" webroot/index.html; then
   bad "WebUI 仍有 37 硬编码门禁"
 else
   ok "WebUI 已无 37 硬编码门禁"
 fi
-if grep -q 'SERVER_PIDS\|serverPids\|server-v355\|restart_si_server\|TERM_WAIT\|RESTART_WAIT' webroot/index.html; then
+if grep -Eq 'SERVER_PIDS|serverPids|server-v355|restart_si_server|TERM_WAIT|RESTART_WAIT' webroot/index.html; then
   bad "WebUI 仍含 SERVER_PIDS/server 重启残留"
 else
   ok "WebUI 已移除 SERVER_PIDS/server 重启/等待"
@@ -1351,35 +1638,42 @@ grep -q '版本不匹配时不能用原版备份覆盖' scripts/si-patch.sh \
   && ok "U2：CLI restore 版本门禁" || bad "U2 CLI 没有版本门禁"
 grep -q 'assets/main.dex' tools/build.sh && ok "构建脚本包含 main.dex 资产" \
   || bad "构建脚本没有 main.dex 资产"
-grep -q 'PATCH_SHA=5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9' tools/build.sh && ok "构建脚本校验通用 dex 完整 sha" \
+grep -q "PATCH_SHA=$PATCH_SHA_EXPECT" tools/build.sh && ok "构建脚本校验通用 dex 完整 sha（与资产一致）" \
   || bad "构建脚本没有校验通用 dex sha"
-grep -q 'PATCH_SIZE_EXPECT=101488' tools/build.sh && grep -q 'PATCH_SIZE" = "$PATCH_SIZE_EXPECT' tools/build.sh \
-  && ok "构建脚本校验通用 dex 大小（101488）" \
+grep -q "PATCH_SIZE_EXPECT=$PATCH_SIZE_EXPECT" tools/build.sh \
+  && grep -q 'PATCH_SIZE" = "$PATCH_SIZE_EXPECT' tools/build.sh \
+  && ok "构建脚本校验通用 dex 大小（${PATCH_SIZE_EXPECT}，与资产一致）" \
   || bad "构建脚本没有校验通用 dex 大小"
 grep -q 'siPatchModule' tools/build.sh && grep -q 'siPatchTarget' tools/build.sh \
   && ok "构建脚本校验适用模块/目标字段" || bad "构建脚本没有校验适用字段"
-grep -q 'releases/download/v2.2.4' update.json && grep -q 'raw/main/CHANGELOG.md' update.json \
-  && ok "update.json zipUrl/changelog 指向 v2.2.4 + main" || bad "update.json 发布链不对"
+grep -q "releases/download/$V_TAG/si-mount-fix.zip" update.json \
+  && grep -q 'raw/main/CHANGELOG.md' update.json \
+  && ok "update.json zipUrl/changelog 指向 $V_TAG + main" || bad "update.json 发布链不对"
 grep -q 'V_TAG=v$V_MAJOR.$V_MINOR' tools/build.sh \
   && grep -q 'V_TAG=$V_PROP' tools/build.sh \
   && ok "构建脚本按两段/三段推导发布 tag（v2.0.1 → v2.0.1）" || bad "构建脚本发布 tag 规则缺失"
 grep -Fq 'V_CODE_EXPECT=$((V_MAJOR * 1000 + V_MINOR * 100))' tools/build.sh \
   && grep -Fq 'V_CODE_EXPECT=$((V_CODE_EXPECT + V_PATCH * 10))' tools/build.sh \
   && ok "构建脚本支持两段/三段编码（v2.0.1 → 2010）" || bad "构建脚本不支持两段/三段版本"
-[ -f CHANGELOG.md ] && grep -q '^## v2.1.0（versionCode 2100）' CHANGELOG.md \
-  && grep -q '^## v2.0' CHANGELOG.md \
+[ -f CHANGELOG.md ] && grep -q "^## $V（versionCode $VC）" CHANGELOG.md \
+  && grep -q '^## v2\.1\.0' CHANGELOG.md \
+  && grep -q '^## v2\.0' CHANGELOG.md \
   && ! grep -q '^## 1.5.8.1' CHANGELOG.md \
-  && ok "CHANGELOG 含 v2.1.0 条目且保留 v2.0.x" || bad "CHANGELOG 版本段落不对"
+  && ok "CHANGELOG 含当前 $V 段并保留历史 v2.1.0/v2.0.x" \
+  || bad "CHANGELOG 版本段落不对（应含 ^## $V（versionCode $VC））"
 grep -q 'raw/main/CHANGELOG.md' update.json && ok "update.json 指向 CHANGELOG" \
   || bad "update.json 没指向 CHANGELOG"
 grep -q 'CHANGELOG.md' tools/build.sh && ok "构建脚本打包 CHANGELOG" \
   || bad "构建脚本没有打包 CHANGELOG"
-grep -q '101,308' README.md && grep -q '5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9' README.md \
-  && grep -q 'v2.2.4' README.md && grep -q 'versionCode 2240' README.md \
-  && ok "README 写通用 dex 大小/完整哈希及 v2.2.4/2240" || bad "README 哈希/大小/版本不对"
-grep -q '5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9' CHANGELOG.md \
-  && ok "CHANGELOG 写完整通用 dex 哈希" || bad "CHANGELOG 哈希不对"
-grep -q '5413a01b6c49f360f3851af60be8820fcb8a4595d0c15697fcebac88b6d73891' README.md CHANGELOG.md \
+[ "$VER_OK" = 1 ] && [ -n "$PATCH_SHA_EXPECT" ] && [ -n "$PATCH_SIZE_COMMA" ] \
+  && grep -q "$V" README.md && grep -q "versionCode $VC" README.md \
+  && grep -q "$PATCH_SHA_EXPECT" README.md \
+  && grep -q "$PATCH_SIZE_COMMA" README.md \
+  && ok "README 写当前版本 $V/versionCode $VC、dex 完整哈希与大小 ${PATCH_SIZE_COMMA} B" \
+  || bad "README 版本/哈希/大小不对（应写 $V、versionCode $VC、$PATCH_SHA_EXPECT、${PATCH_SIZE_COMMA} B）"
+grep -q "$PATCH_SHA_EXPECT" CHANGELOG.md \
+  && ok "CHANGELOG 写当前完整 dex 哈希" || bad "CHANGELOG 缺当前 dex 完整哈希"
+grep -q "$LEGACY_SHA_EXPECT" README.md CHANGELOG.md \
   && ok "README/CHANGELOG 写完整旧补丁哈希" || bad "README/CHANGELOG 缺少旧补丁哈希"
 grep -q 'patched-legacy' README.md && grep -q 'main.dex.legacy' README.md \
   && grep -q 'LEGACY' README.md \
@@ -1471,7 +1765,7 @@ grep -q '@media (max-width:359px)' webroot/index.html \
   && grep -q 'a:focus-visible' webroot/index.html \
   && grep -q '.btn.tiny{height:34px' webroot/index.html \
   && ok "320px 单列/焦点样式/34px 小按钮" || bad "移动端/可访问性样式缺失"
-if grep -q '请从\|KsuWebUI 打开\|打开本页\|本面板' webroot/index.html; then
+if grep -Eq '请从|KsuWebUI 打开|打开本页|本面板' webroot/index.html; then
   bad "WebUI 仍有从模块/KsuWebUI 打开本页的冗余提示"
 else
   ok "WebUI 已删除从模块/KsuWebUI 打开本页的冗余提示"
@@ -1541,7 +1835,7 @@ JS
     bad "WebUI 动作判定用例失败"
   fi
 else
-  echo "  note 未安装 node，跳过 WebUI 动作判定用例"
+  bad "未安装 node，WebUI 动作判定用例无法运行（CI 需要 node；N1 不再静默跳过并 PASS）"
 fi
 
 echo

@@ -1,50 +1,68 @@
-# si-mount-fix v2.2.4 灰测说明
+# si-mount-fix v2.2.5 灰测说明
 
-这份说明配合 `gray-test.sh` 使用：在真机上安装 v2.2.4 模块并重启后，跑一遍脚本确认基础功能在你的设备上生效，并把报告发回。实验性多开支持是**可选**的手工验证项（见下文）。
+这份说明配合 `gray-test.sh` 使用：在真机上安装 v2.2.5 模块并重启后，跑一遍脚本确认基础功能在你的设备上生效，并把报告发回。分身应用的媒体读取与实验性多开支持都是**可选**的手工验证项（见下文）。
 
 ## 这次改了什么（灰测要盯什么）
 
-1. **新增（实验性，默认关闭）：多开/分身隔离（WebUI 实验性功能里的「多开/分身隔离」条目）**
-   部分 ROM 的多开/分身应用运行在独立用户下（当前适配分身用户 999），但进程看到的存储根仍是机主空间；SI 默认按用户号把沙箱挂到 `/storage/emulated/<用户>`，分身进程读不到隔离目录，隔离等于没生效。开启本功能后：分身用户会出现在 SI 应用列表里，分身进程的挂载目标映射到 `/storage/emulated/0`（源仍是分身自己的存储），机主用户行为不变。
-   只适配：Android 15/16/17、增强模块 v29.0.1（versionCode 89）、SI 版本 355、机主 + 分身用户 999。SI/系统/增强模块升级后会显示「当前环境不支持」，并在开机 `ensure` 时自动关闭、尽量还原。
-   灰测点（可选）：**面板可开启/关闭；开启后分身应用隔离生效且机主无回归；关闭后恢复原版；重启手机后状态保持**。
-   注意：`gray-test.sh` 基础/`--full` **不覆盖多开功能**，多开验证是下文的手工步骤；不开启多开不影响基础灰测结论。
-2. **开机后台对齐**：新增 `ensure --boot`（等 `sys.boot_completed` 最多约 120 秒，后台执行，不阻塞开机、不重复启动）；文件被 SI 覆盖、或运行中的 SI 仍是旧文件时自动重新对齐，门禁不满足时自动关闭并尽量还原。
-   灰测点：**重启后不碰 WebUI，`status.json` 的 `mode=event reason=ok`，`daemon.log` 有启动上下文，无需手动重启守护**。
-3. **卸载前自动还原**：`uninstall.sh` 先用 `check` 判断是否存在多开补丁，再执行 `disable --force` 尽量还原 SI 核心文件；失败或状态读取不可用时保留 `multiapp-backup` 并打印恢复提示，不会连同备份一起删除。
-4. **v2.2.2 / v2.2.3 的修复保持有效**：provider guard 的路径归一化/大小写（SD/UUID 外置卷、`/sdcard`、`/mnt/media_rw`、`/mnt/user/...`）、`_data` 预检、query 允许集与 `relative_path=NULL` 回退、读取媒体发热、开机守护、沙箱重建/僵死分类。`main.dex` 不变（101,308 B / `791d8433…`，与 v2.2.3 相同），可原地升级。
-   灰测点：**隔离应用能读取授权目录里的图片/视频，列表不为 0 行；未授权目录仍被拒**。
+1. **分身用户媒体读取修复（本版主要变更）**
+   部分 ROM 的多开/分身应用运行在独立用户下（当前适配分身用户 999）；分身进程里的 MediaProvider 上报的 `_data`/fd 仍可能是机主空间路径 `/storage/emulated/0/...`，provider guard 旧版按 `/storage/emulated/<用户>/` 的允许目录判定会误拒，表现为系统图片/文件选择器、相册、缩略图读不到**已授权**目录。v2.2.5 起 `main.dex` 仅对 user 999 把该前缀归一化为 `/storage/emulated/999/...` 后再判定；未授权目录仍拒绝，机主（user 0）判定不变。
+   范围限制：只修 provider guard 的判定路径，**不改 SI 的允许目录挂载源**——按路径直读仍受 SI 挂载源限制；只适配分身用户 999；`/mnt/pass_through` 未覆盖（待样本）；fd 复核侧（r.d）仅静态验证。**这不是分身隔离的完整修复。**
+   灰测点（可选）：**分身应用里打开系统图片/文件选择器或相册，能看到并读取 SI 已授权目录（如 DCIM/Pictures/Download）中的图片与缩略图；未授权目录仍不可见；机主应用无回归。**
+2. **兼容层 dex 更新**
+   `main.dex` 更新为 101,488 B / `5e45e38d…`；v2.2.3/v2.2.4 的 101,308 B / `791d8433…` 在本版显示「旧版注入」，可先备份再原地升级。旧 dex 备份为 `main.dex.legacy.<时间戳>`，原版备份保留。
+   灰测点：**面板/`check` 状态正确；旧版 dex 可点「升级到通用版」，重启手机后生效；没有原版备份时提示的是真实可行的路径。**
+3. **诊断/提示/工程修复**
+   诊断脚本对新旧 dex 的版本标注修正；版本/哈希断言、发布文档一致性、灰测包身份校验补强。灰测点：**`check` 正常返回、无异常退出；诊断输出里的 dex 版本标注与安装包一致。**
+4. **v2.2.2/v2.2.3/v2.2.4 的修复保持有效**
+   provider guard 的路径归一化/大小写（SD/UUID 外置卷、`/sdcard`、`/mnt/media_rw`、`/mnt/user/...`）、`_data` 预检、query 允许集与 `relative_path=NULL` 回退、读取媒体发热、开机守护、沙箱重建/僵死分类保持；v2.2.4 的实验性多开/分身隔离（默认关闭）、开机 `ensure`、卸载前自动还原也保持（本版未改多开门禁与 server/daemon 补丁字节；仅修复实验性多开 `restore` 在 SI 重启失败时误报 `ok`/rc0，现为 `fail`/rc1，并提示重启手机或手动启动 SI）。
+   灰测点：**隔离应用能读取授权目录里的图片/视频，列表不为 0 行；未授权目录仍被拒。**
 
 ## 安装
 
 1. 手机 root（Magisk / KernelSU 均可），已装 Storage Isolation（存储空间隔离）+ 本模块旧版本。
-2. 用 Magisk/KernelSU 管理器**手动安装**本目录的 `si-mount-fix-v2.2.4.zip`，**重启手机**（脚本要等新版守护起来才是 v2.2.4）。
-   > 灰测请手动安装交付目录里的 zip，**不要在模块更新检查里点更新**：v2.2.4 的 GitHub Release 尚在发布流程中，`update.json` 指向的资产在 Release 创建前会 404。
+2. 用 Magisk/KernelSU 管理器**手动安装**本目录的 `si-mount-fix-v2.2.5.zip`，**重启手机**（脚本要等新版守护起来才是 v2.2.5）。
+   > 灰测请手动安装交付目录里的 zip，**不要在模块更新检查里点更新**：v2.2.5 的 GitHub Release 尚在发布流程中，`update.json` 指向的资产在 Release 创建前会 404。
+   >
+   > `module.prop` 的描述以「（测试版）」开头，这是灰度版本的标记；公开发布前会移除或另行说明。
 3. 确认模块已启用。
 
 ## 运行
 
 ```sh
 # 基础灰测（只读，约 1-2 分钟）
-su -c 'sh /sdcard/Download/DSH-Go/si-mount-fix-v2.2.4/gray-test.sh'
+su -c 'sh /sdcard/Download/DSH-Go/si-mount-fix-v2.2.5/gray-test.sh'
 
 # 追加受控自愈实验（会 kill 掉 MediaProvider，系统会自动重启它；期间应用沙箱短暂失效）
-su -c 'sh /sdcard/Download/DSH-Go/si-mount-fix-v2.2.4/gray-test.sh --full'
+su -c 'sh /sdcard/Download/DSH-Go/si-mount-fix-v2.2.5/gray-test.sh --full'
 
 # 观察时长/无人值守
 su -c 'sh .../gray-test.sh --watch 120 --full --no-confirm'
 ```
 
-脚本会自己找同目录的 `gray-test-manifest.txt`（版本/哈希核对）、`si-mount-fix-v2.2.4.zip`（完整性核对）。
+脚本会自己找同目录的 `gray-test-manifest.txt`（版本/哈希核对）、`si-mount-fix-v2.2.5.zip`（完整性核对）。
 把整份报告目录的路径（脚本末尾会打印）压缩发回即可，通常是：
 
 ```
 /sdcard/Download/DSH-Go/gray-test-<时间戳>/
 ```
 
-## 可选：实验性多开/分身手工验证（默认关闭）
+## 可选一：分身应用媒体读取手工验证（本版主要变更）
 
-> 仅当你的设备确实有“分身/多开”应用（SI 里能看到用户 999 的条目）且愿意验证时再做；不做也不影响基础灰测结论。开启/关闭会重启 SI，隔离会短暂中断。
+> 仅当你的设备确实有「分身/多开」应用（SI 中能看到用户 999 的条目）且愿意验证时再做；不做也不影响基础灰测结论。开启多开隔离会重启 SI，隔离会短暂中断。
+
+1. **准备**：在 SI 里给一个分身用户（user 999）的应用配置隔离，并至少授权一个目录（如 DCIM、Pictures 或 Download）。若 SI 应用列表里还看不到分身用户，先按「可选二」开启实验性多开/分身隔离再配置。
+2. **读取验证**：在分身应用里打开系统图片/文件选择器或相册，进入已授权目录。
+   期望：**能看到缩略图并成功读取/发送图片**（这是 v2.2.5 修复的路径）。
+3. **负向验证**：在分身应用里尝试访问未授权目录。
+   期望：**仍看不到内容或读取被拒**。
+4. **机主回归**：在机主（user 0）应用里重复一次同样的读取。
+   期望：**行为与安装 v2.2.4 时一致，无新增失败**。
+5. 记录：设备/ROM、是否开启实验性多开、授权的目录、成功/失败现象；失败时附 `si-diag.sh` 输出与截图。
+   注意：按路径直读（不经 MediaProvider）仍受 SI 挂载源限制，这一项**不在本版修复范围**；若图片选择器/缩略图可读、但按路径读文件仍失败，属于已知边界。
+
+## 可选二：实验性多开/分身手工验证（默认关闭）
+
+> 仅当你的设备确实有“分身/多开”应用（SI 里能看到用户 999 的条目）且愿意验证时再做；不做也不影响基础灰测结论。开启/关闭会重启 SI，隔离会短暂中断。本版未改多开门禁与 server/daemon 补丁字节（仅 `restore` 在 SI 重启失败时改为 `fail`/rc1 并提示重启手机或手动启动 SI），步骤与 v2.2.4 相同，见第 5 步失败处理。
 
 1. **只读预检**：
 
@@ -60,7 +78,7 @@ su -c 'sh .../gray-test.sh --watch 120 --full --no-confirm'
    su -c 'sh /data/adb/modules/si-mount-fix/scripts/si-multiapp.sh apply'
    ```
 
-   脚本会先备份 SI 文件到 `/data/adb/si-mount-fix/multiapp-backup/`（目录 700 / 文件 600），按需置不可变位，并重启 SI。再跑一次 `check`，期望：`STATE=on APPLIED=1 SERVER=patched DAEMON=patched RUNTIME=current`。
+   脚本会先备份 SI 文件到 `/data/adb/si-mount-fix/multiapp-backup/`（目录 700 / 文件 600），按需置不可变位，并重启 SI。再跑一次 `check`，期望输出中包含：`MULTIAPP_STATE=on`、`MULTIAPP_APPLIED=1`、`MULTIAPP_SERVER=patched`、`MULTIAPP_DAEMON=patched`、`MULTIAPP_RUNTIME=current`。
 
 3. **分身隔离验证**：启动一个分身用户（user 999）的应用，找到它的 pid：
 
@@ -77,7 +95,7 @@ su -c 'sh .../gray-test.sh --watch 120 --full --no-confirm'
    su -c 'sh /data/adb/modules/si-mount-fix/scripts/si-multiapp.sh restore --force'
    ```
 
-   `check` 期望 `STATE=off`；`lsattr /data/adb/storage-isolation/bin/daemon-v355 /data/adb/storage-isolation/bin/server-v355.dex` 应看不到 `i` 标志（SDK 37 两个文件）。
+   `check` 期望 `MULTIAPP_STATE=off`；`lsattr /data/adb/storage-isolation/bin/daemon-v355 /data/adb/storage-isolation/bin/server-v355.dex` 应看不到 `i` 标志（SDK 37 两个文件）。
 
 5. **失败处理**：`MULTIAPP_RUNTIME=stale` 或还原失败时，再执行 `restore --force` / `disable --force`；仍不行重启手机让 `ensure` 再对齐；**不要手工修改 SI 文件**。保留 `multiapp.log`、`multiapp.state`、`multiapp-backup/` 并回传。
 
@@ -92,7 +110,7 @@ su -c 'sh .../gray-test.sh --watch 120 --full --no-confirm'
   - `WARN 受控实验期间有 N 条沙箱僵死(reason=old-fuse)` → 重挂换了新设备号、旧进程会话残留（上游真僵死，模块已正确提示），**判定通过但需重启列出的应用**，不算自愈失败；
   - 两者都没出现（未观察到重建）→ 应用可能已自行重启恢复，把报告发回即可，不要直接当成自愈失败。
 - `FAIL`：把 `result.md` + 同目录文件发回；若失败项是“观察期新增沙箱僵死/回滚残留”，把 `new-daemon.log` 一起带上。
-- 多开手工步骤的结果不在 `result.md` 里，请把 `check` 输出单独附上；未开启多开时基础灰测 PASS 即可。
+- 分身媒体读取与多开手工步骤的结果不在 `result.md` 里，请把 `check` 输出、成功/失败现象单独附上；未开启多开时基础灰测 PASS 即可。
 
 ## 注意
 
@@ -108,16 +126,16 @@ su -c 'sh .../gray-test.sh --watch 120 --full --no-confirm'
 - 若手机有双开/工作资料（user 999），FUSE 重挂也会带上它，属正常。
 - `--allow-bad`：仅当你**确认**干跑/观察期的沙箱问题来自已知旧问题或上游竞争时才使用——它会把沙箱问题降级为 WARN，可能掩盖真实回归；默认不要用。
 
-## 回滚到 v2.2.3（重要）
+## 回滚到 v2.2.4（重要）
 
-**开启过多开支持时，不能直接安装 v2.2.3 包降级**（v2.2.3 没有还原逻辑，会留下被改写且带 `+i` 的 SI 文件；旧版卸载还会删掉多开备份）。按顺序：
+**开启过多开支持时，先还原再降级**：v2.2.4 已包含多开还原逻辑，可作为回滚目标；不要再降到 v2.2.3（没有还原逻辑，会留下被改写且带 `+i` 的 SI 文件）。
 
 1. 关闭多开：WebUI 关闭，或
    `su -c 'sh /data/adb/modules/si-mount-fix/scripts/si-multiapp.sh restore --force'`
 2. 确认恢复干净：
    `su -c 'sh /data/adb/modules/si-mount-fix/scripts/si-multiapp.sh check'` 输出 `MULTIAPP_STATE=off`；
    `lsattr /data/adb/storage-isolation/bin/daemon-v355 /data/adb/storage-isolation/bin/server-v355.dex` 无 `i` 标志。
-3. 再安装 v2.2.3 的 zip → 重启手机。
+3. 再安装 v2.2.4 的 zip → 重启手机。
 4. 回滚前先保留 `daemon.log`、`status.json`、`.repairs`、`multiapp.log`、`multiapp.state` 和报告目录，便于分析。
 
-若只是普通回归（从未开启多开），安装上一版 zip → 重启即可，数据目录无需清理。
+若只是普通回归（从未开启多开），安装 v2.2.4 的 zip → 重启即可，数据目录无需清理。
