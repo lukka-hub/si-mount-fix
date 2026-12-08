@@ -66,6 +66,15 @@ MULTIAPP_SCRIPT=$MOD/scripts/si-multiapp.sh
 MULTIAPP_KEEP=0
 if [ -f "$MULTIAPP_SCRIPT" ]; then
   _mstate=$(SI_DATA="$DATA" sh "$MULTIAPP_SCRIPT" check 2>/dev/null)
+  # `check` 没给出状态头（脚本损坏/输出被截断）时再试一次；仍不可用且有原版备份时
+  # 保守保留 multiapp-backup，避免误判“干净”把唯一恢复来源删掉。
+  if ! printf '%s\n' "$_mstate" | grep -q '^MULTIAPP_STATE='; then
+    _mstate=$(SI_DATA="$DATA" sh "$MULTIAPP_SCRIPT" check 2>/dev/null)
+  fi
+  if [ -d "$DATA/multiapp-backup" ] && ! printf '%s\n' "$_mstate" | grep -q '^MULTIAPP_STATE='; then
+    MULTIAPP_KEEP=1
+    printf '无法读取多开状态，已保守保留原版备份：%s/multiapp-backup\n' "$DATA"
+  fi
   _mdirty=0
   case "$_mstate" in
     *MULTIAPP_APPLIED=1*) _mdirty=1 ;;

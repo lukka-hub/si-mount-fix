@@ -276,7 +276,7 @@ if [ -f "$D" ]; then
     echo "size=$s sha256=$h"
     case "$s:$h" in
         90740:a407674bba778267bac3d50bbdf528fa72fc219f46ef0463ad91bc58a56e82b9) echo "state=original";;
-        101308:791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1) echo "state=v2.2.3-patched";;
+        101308:791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1) echo "state=v2.2.3/v2.2.4-patched";;
         101288:6e30de5a31b91e8495f9be0c91efa192c681f07b9d39ddb51234b9b472e0d321) echo "state=v2.2.3-draft-patched";;
         100172:55703d620c3deab81122651289ce77730aebda9464a75d501df0069f044d108c) echo "state=v2.2.1/v2.2.2-patched";;
         92856:2f3ca3263225d2577ab132e16dcc7273a61a80feea232b2f32e0100f6b3c8a22) echo "state=v2.1-patched";;
@@ -287,6 +287,23 @@ if [ -f "$D" ]; then
 fi
 echo
 sh "$MOD/scripts/si-patch.sh" check 2>&1
+'
+
+runs "多开支持（实验性）" '
+echo "-- script"
+ls -l "$MOD/scripts/si-multiapp.sh" 2>/dev/null
+echo "-- check"
+if [ -f "$MOD/scripts/si-multiapp.sh" ]; then
+    sh "$MOD/scripts/si-multiapp.sh" check 2>&1
+else
+    echo "si-multiapp.sh 缺失（旧版模块）"
+fi
+echo "-- log tail"
+tail -n 10 "$DATA/multiapp.log" 2>/dev/null
+echo "-- backup"
+ls -l "$DATA/multiapp-backup" 2>/dev/null
+echo "-- SI 文件不可变位"
+lsattr /data/adb/storage-isolation/bin/daemon-v* /data/adb/storage-isolation/bin/server-v*.dex 2>/dev/null
 '
 
 runs "SI App" '

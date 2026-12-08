@@ -96,7 +96,7 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
   用户确认后替换 `zygisk-storage-isolation` 的 `main.dex`；自动备份、校验并支持恢复，不动 SI 配置。
 - 无桥接时仍可看：守护进程写 `webroot/snapshot.js`，任何 WebView 打开面板都能显示只读快照。
 - 不联网，不写 `configuration.json`，不修改 SI 的隔离记录；卸载时清理守护、kprobe、trace 实例和数据目录
-  （只要 `patch-backup` 里存在 `main.dex.*` 备份，就只保留该目录）。
+  （`patch-backup` 里存在 `main.dex.*` 备份、或 `multiapp-backup` 里有多开原版备份时，对应备份目录会保留）。
 
 ## 安装与升级
 
@@ -108,7 +108,7 @@ SI 的增强模式会为每个被隔离应用准备各自的 mount namespace，�
 升级时手动刷入新 zip 即可。
 
 升级用同一个 zip 覆盖安装即可，配置与状态保存在 `/data/adb/si-mount-fix/`，升级不会清空；
-卸载会删除该目录（只要 `patch-backup` 里存在 `main.dex.*` 备份，就只保留该目录）。安装后无需手动执行脚本。
+卸载会删除该目录（`patch-backup` 里存在 `main.dex.*` 备份、或 `multiapp-backup` 里有多开原版备份时，对应备份目录会保留）。安装后无需手动执行脚本。
 
 **覆盖升级后要重启手机**（或在 WebUI 里点「重启守护」）：模块文件会立即替换，但正在运行的
 守护进程要重启后才换成新代码。重启前，面板/「操作」按钮读到的仍是重启前的状态，
@@ -311,6 +311,9 @@ sh /data/adb/modules/si-mount-fix/scripts/si-patch.sh restore --force  # unknown
   存在，卸载时就只保留该目录并打印路径，其余运行期数据照旧删除；保留不依赖 `BACKUP_OK`
   或 `sha256sum` 是否可用（保守处理）。需要恢复请在卸载前运行 `restore --force`
   （模块版本匹配时）。
+- **多开支持的原版备份**：开启过实验性多开支持后，卸载会先尝试还原 SI 核心文件；还原失败、
+  或 `check` 输出不可用时，会保留 `/data/adb/si-mount-fix/multiapp-backup/` 并打印恢复命令，
+  不会连同备份一起删除。
 - 支持 SDK 35/36/37；其它 Android 版本 `check` 显示 `unsupported`，`apply` 直接拒绝。
 
 **测试边界**：

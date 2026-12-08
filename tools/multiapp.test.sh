@@ -890,6 +890,7 @@ cat > "$T/fakemod/scripts/si-multiapp.sh" <<'EOF'
 #!/bin/sh
 case "$1" in
   check)
+    if [ -f "$UEMPTY" ]; then exit 0; fi
     if [ -f "$UFLAG" ]; then
       cat <<'EOC'
 MULTIAPP_STATE=off
@@ -934,6 +935,21 @@ SI_TEST=1 SI_MOD="$T/fakemod" SI_DATA="$T_UDATA2" ULOG="$ULOG" UFLAG="$UFLAG" \
 [ ! -s "$ULOG/disable.log" ] && ok "uninstall：clean 态不触发 disable" \
   || bad "uninstall clean 态仍调用 disable：$(cat "$ULOG/disable.log" 2>/dev/null)"
 [ ! -d "$T_UDATA2" ] && ok "uninstall clean 态仍清理数据目录" || bad "uninstall clean 态数据目录仍在"
+
+# check 输出不可用（空）且有原版备份：保守保留 multiapp-backup（R2 O5 回归）
+T_UDATA3=$T/udata3; UEMPTY=$T/ulog/empty.flag
+mkdir -p "$T_UDATA3/multiapp-backup" || exit 1
+: > "$T_UDATA3/multiapp-backup/server-v355.dex.orig"
+: > "$UEMPTY"
+rm -f "$UFLAG" "$ULOG/disable.log"
+SI_TEST=1 SI_MOD="$T/fakemod" SI_DATA="$T_UDATA3" ULOG="$ULOG" UFLAG="$UFLAG" UEMPTY="$UEMPTY" \
+  sh uninstall.sh >"$T/uni3.out" 2>"$T/uni3.err"
+[ -f "$T_UDATA3/multiapp-backup/server-v355.dex.orig" ] \
+  && ok "uninstall：check 输出不可用时保守保留 multiapp-backup（O5 回归）" \
+  || bad "uninstall 误删原版备份：$(cat "$T/uni3.out" 2>/dev/null)"
+has "$(cat "$T/uni3.out" 2>/dev/null)" '保守保留' && ok "uninstall：保留备份时打印提示" \
+  || bad "uninstall 保留备份无提示：$(cat "$T/uni3.out" 2>/dev/null)"
+rm -f "$UEMPTY"
 
 echo
 [ "$fail" = 0 ] && { echo "multiapp.test: PASS"; exit 0; }
