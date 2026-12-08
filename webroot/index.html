@@ -8,7 +8,7 @@
 <style>
 :root{
   color-scheme:light dark;
-  --bg:#f4f5f7; --card:#ffffff; --fg:#15171b; --muted:#6b7280;
+  --bg:#f4f5f7; --card:#ffffff; --fg:#15171b; --muted:#5b6270;
   --line:#e6e8ec; --line2:#f3f4f6;
   --accent:#5159d8; --on-accent:#ffffff;
   --good:#15803d; --good-bg:#e8f6ee;
@@ -278,7 +278,7 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
 @keyframes sp{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){
   .spin,.pill.loading::before,.metric.skeleton .value{animation:none}
-  #toast,.chev{transition:none}
+  #toast,.chev,.exp-chev,.switch-row i{transition:none}
 }
 @media (max-width:420px){
   .btn.act-btn{min-width:0}
@@ -318,7 +318,7 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       <summary class="exp-item-summary">
         <span class="exp-row">
           <span class="exp-tag">灰度</span>
-          <span class="exp-title">companion 进程高占用</span>
+          <span class="exp-title">companion 高占用</span>
           <span class="pill exp-pill-auto" id="expSoPill">未检查</span>
         </span>
         <span class="exp-chev" aria-hidden="true"></span>
@@ -349,7 +349,7 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       <summary class="exp-item-summary">
         <span class="exp-row">
           <span class="exp-tag">灰度</span>
-          <span class="exp-title">为多开/分身应用提供隔离支持</span>
+          <span class="exp-title">多开/分身隔离</span>
           <span class="pill exp-pill-auto" id="multiAppPill">未检查</span>
         </span>
         <span class="exp-chev" aria-hidden="true"></span>
@@ -378,6 +378,7 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
         <div id="multiAppConfirm" class="result warn" role="alert" hidden>
           <div class="r-title" id="multiAppConfirmTitle"></div>
           <div class="r-body" id="multiAppConfirmBody"></div>
+          <div class="muted small" id="multiAppConfirmCountdown" hidden></div>
           <div class="btn-grid">
             <button type="button" class="btn primary act-btn" id="btnMultiAppConfirmGo">确认执行</button>
             <button type="button" class="btn ghost act-btn" id="btnMultiAppConfirmCancel">取消</button>
@@ -1000,7 +1001,8 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     so: null, soError: '', soPending: false, soBusy: false, soOpen: false, soQueued: false,
     /* 实验性：多开/分身应用隔离支持（灰度，默认关闭） */
     multiApp: null, multiAppError: '', multiAppPending: false, multiAppBusy: false,
-    multiAppQueued: false, multiAppConfirm: null, multiAppConfirmTimer: null
+    multiAppQueued: false, multiAppConfirm: null, multiAppConfirmTimer: null,
+    multiAppConfirmDeadline: 0, multiAppConfirmTick: null
   };
 
   /* 一条命令同时取：uid（判断有没有 root）、文件是否存在/多大（区分空文件/没文件）、
@@ -2281,27 +2283,29 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     var card = $('expCard');
     if (!card) { return; }
     var s = state.so, err = state.soError, st = s ? String(s.SO_STATE || '') : '';
-    var badge = $('expBadge');
-    if (state.soPending && !s) {
-      badge.textContent = '检查中'; badge.className = 'pill info';
-    } else if (err) {
-      badge.textContent = '读取失败'; badge.className = 'pill bad';
-    } else if (!s) {
-      badge.textContent = '未检查'; badge.className = 'pill';
-    } else if (st === 'patched') {
-      badge.textContent = '已应用'; badge.className = 'pill good';
-    } else if (st === 'original') {
-      badge.textContent = '未修改'; badge.className = 'pill';
-    } else if (st === 'partial') {
-      badge.textContent = '部分应用'; badge.className = 'pill warn';
-    } else if (st === 'version-mismatch') {
-      badge.textContent = '版本不支持'; badge.className = 'pill warn';
-    } else {
-      badge.textContent = '不可用'; badge.className = 'pill warn';
-    }
-    /* 条目收起时也要能一眼看到 companion 状态：把徽标同步到条目标题行 */
+    /* 行内 pill：条目收起时也能一眼看到 companion 状态（卡片摘要徽标另做聚合，避免同文重复） */
     var soPill = $('expSoPill');
-    if (soPill) { soPill.textContent = badge.textContent; soPill.className = badge.className + ' exp-pill-auto'; }
+    var soText = '未检查', soTone = 'pill';
+    if (state.soPending && !s) {
+      soText = '检查中'; soTone = 'pill info';
+    } else if (err) {
+      soText = '读取失败'; soTone = 'pill bad';
+    } else if (state.soBusy) {
+      soText = '执行中…'; soTone = 'pill info';
+    } else if (!s) {
+      soText = '未检查'; soTone = 'pill';
+    } else if (st === 'patched') {
+      soText = '已应用'; soTone = 'pill good';
+    } else if (st === 'original') {
+      soText = '未修改'; soTone = 'pill';
+    } else if (st === 'partial') {
+      soText = '部分应用'; soTone = 'pill warn';
+    } else if (st === 'version-mismatch') {
+      soText = '版本不支持'; soTone = 'pill warn';
+    } else {
+      soText = '不可用'; soTone = 'pill warn';
+    }
+    if (soPill) { soPill.textContent = soText; soPill.className = soTone + ' exp-pill-auto'; }
 
     var kv = [];
     if (err) {
@@ -2337,6 +2341,49 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     applyBtn.textContent = (st === 'patched') ? '已应用' : (st === 'partial' ? '补齐修复' : '应用修复');
     restoreBtn.hidden = !(st === 'patched' || st === 'partial');
     restoreBtn.disabled = !ready;
+    recomputeExpBadge();
+  }
+
+  /* 卡片摘要徽标：聚合两个实验项，异常优先；与行内 pill 的文案区分，避免同屏重复 */
+  function expAggState() {
+    var so = state.so, ma = state.multiApp;
+    var soSt = so ? String(so.SO_STATE || '') : '';
+    var maSt = ma ? String(ma.MULTIAPP_STATE || '') : '';
+    var soTone = 'none', maTone = 'none';
+    if (state.soError) { soTone = 'bad'; }
+    else if (so) { soTone = soSt === 'patched' ? 'good' : (soSt === 'original' ? 'ok' : 'warn'); }
+    if (state.multiAppError) { maTone = 'bad'; }
+    else if (ma) { maTone = maSt === 'on' ? 'good' : (maSt === 'off' ? 'ok' : 'warn'); }
+    return {
+      so: soTone, ma: maTone,
+      anyLoaded: !!(so || ma),
+      busy: !!(state.soBusy || state.multiAppBusy),
+      pending: !!(state.soPending && !so) || !!(state.multiAppPending && !ma)
+    };
+  }
+
+  function recomputeExpBadge() {
+    var b = $('expBadge');
+    if (!b) { return; }
+    var g = expAggState();
+    var text = '未检查', cls = 'pill';
+    if (g.so === 'bad' || g.ma === 'bad') {
+      text = '读取失败'; cls = 'pill bad';
+    } else if (g.pending) {
+      text = '检查中'; cls = 'pill info';
+    } else if (g.busy) {
+      text = '执行中…'; cls = 'pill info';
+    } else if (g.so === 'warn' || g.ma === 'warn') {
+      text = '1 项待处理'; cls = 'pill warn';
+    } else if (g.so === 'good' || g.ma === 'good') {
+      text = '1 项已启用'; cls = 'pill good';
+    } else if (!g.anyLoaded) {
+      text = '未检查'; cls = 'pill';
+    } else {
+      text = '均默认'; cls = 'pill';
+    }
+    b.textContent = text;
+    b.className = cls;
   }
 
   function checkSo() {
@@ -2519,8 +2566,12 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
 
     var pill = $('multiAppPill');
     if (pill) {
-      if (state.multiAppPending && !s) {
+      if (state.multiAppConfirm) {
+        pill.textContent = '待确认'; pill.className = 'pill warn';
+      } else if (state.multiAppPending && !s) {
         pill.textContent = '检查中'; pill.className = 'pill info';
+      } else if (state.multiAppBusy) {
+        pill.textContent = '执行中…'; pill.className = 'pill info';
       } else if (err) {
         pill.textContent = '读取失败'; pill.className = 'pill bad';
       } else if (!s) {
@@ -2572,9 +2623,15 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     /* 失败/不可用原因：脚本给的 MULTIAPP_MSG 原样展示；partial 已开启时补一句对齐提示 */
     var msg = s ? String(s.MULTIAPP_MSG || '') : '';
     var hintText = msg;
-    if (s && st === 'partial' && String(s.MULTIAPP_APPLIED || '') === '1' &&
-        hintText.indexOf('关闭后再开启') < 0) {
-      hintText = (hintText ? hintText + ' ' : '') + '关闭后再开启会重新对齐（会重启 SI）。';
+    if (s && st === 'partial' && String(s.MULTIAPP_APPLIED || '') === '1') {
+      if (/重新对齐|重新开启|关闭后再开启/.test(hintText)) {
+        /* 脚本已经说明了动作，只补“会重启 SI”，不重复同义句 */
+        if (!/重启/.test(hintText)) {
+          hintText = hintText.replace(/[。.\s]+$/, '') + '（会重启 SI）。';
+        }
+      } else {
+        hintText = (hintText ? hintText + ' ' : '') + '关闭后再开启会重新对齐（会重启 SI）。';
+      }
     }
     var hint = $('multiAppHint');
     if (hint) {
@@ -2617,6 +2674,21 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
         cf.hidden = true;
       }
     }
+    updateMultiAppCountdownUi();
+    recomputeExpBadge();
+  }
+
+  function multiAppCountdownText() {
+    var left = state.multiAppConfirmDeadline
+      ? Math.max(0, Math.ceil((state.multiAppConfirmDeadline - Date.now()) / 1000)) : 0;
+    return left > 0 ? ('剩余 ' + left + ' 秒，超时自动取消。') : '即将超时…';
+  }
+
+  function updateMultiAppCountdownUi() {
+    var el = $('multiAppConfirmCountdown');
+    if (!el) { return; }
+    var t = state.multiAppConfirm ? multiAppCountdownText() : '';
+    if (t) { el.textContent = t; el.hidden = false; } else { el.textContent = ''; el.hidden = true; }
   }
 
   function clearMultiAppConfirm() {
@@ -2624,6 +2696,11 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       clearTimeout(state.multiAppConfirmTimer);
       state.multiAppConfirmTimer = null;
     }
+    if (state.multiAppConfirmTick) {
+      clearInterval(state.multiAppConfirmTick);
+      state.multiAppConfirmTick = null;
+    }
+    state.multiAppConfirmDeadline = 0;
     state.multiAppConfirm = null;
   }
 
@@ -2696,14 +2773,17 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     var action = multiAppChecked(s) ? 'restore' : 'apply';
     clearMultiAppConfirm();
     state.multiAppConfirm = action;
+    state.multiAppConfirmDeadline = Date.now() + MULTIAPP_CONFIRM_TTL;
     state.multiAppConfirmTimer = setTimeout(function () {
       state.multiAppConfirmTimer = null;
       if (state.multiAppConfirm === action) {
-        state.multiAppConfirm = null;
+        clearMultiAppConfirm();
         /* U1：超时自动取消后同步清掉结果区的「等待确认」，与手动取消一致 */
-        multiAppConfirmCancelUi('已取消（超时未确认）');
+        multiAppConfirmCancelUi('已取消（超时未确认）', false);
       }
     }, MULTIAPP_CONFIRM_TTL);
+    if (state.multiAppConfirmTick) { clearInterval(state.multiAppConfirmTick); }
+    state.multiAppConfirmTick = setInterval(updateMultiAppCountdownUi, 1000);
     renderMultiApp();
     var go = $('btnMultiAppConfirmGo');
     if (go) { try { go.focus(); } catch (e) { /* 焦点失败忽略 */ } }
@@ -2714,18 +2794,22 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       '');
   }
 
-  function multiAppConfirmCancelUi(toastMsg) {
+  function multiAppConfirmCancelUi(toastMsg, refocus) {
     showMultiAppResult('', '', null);   /* U1：确认被取消/超时后不留“等待确认”文案 */
     renderMultiApp();
+    var cf = $('multiAppConfirm');
+    var ae = document.activeElement;
+    var inConfirm = !!(cf && ae && cf.contains(ae));
     var sw = $('multiAppSwitch');
-    if (sw) { try { sw.focus(); } catch (e) { /* 焦点失败忽略 */ } }
+    /* 手动取消回到开关；超时等被动取消只在焦点本来就在确认框内时才回焦，避免抢焦点 */
+    if (sw && (refocus || inConfirm)) { try { sw.focus(); } catch (e) { /* 焦点失败忽略 */ } }
     if (toastMsg) { toast(toastMsg); }
   }
 
-  function cancelMultiAppConfirm() {
+  function cancelMultiAppConfirm(refocus) {
     if (!state.multiAppConfirm) { return; }
     clearMultiAppConfirm();
-    multiAppConfirmCancelUi('');
+    multiAppConfirmCancelUi('', refocus !== false);
   }
 
   function confirmMultiAppToggle() {
@@ -2760,6 +2844,10 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       (msg ? msg + '\n' : '') +
       (detail.length ? detail.join('；') : '复核未取得可用状态') +
       '。可点「重新检查」复核，必要时再执行一次。', 'warn');
+  }
+
+  function toastMultiApp(title) {
+    try { toast('多开/分身隔离：' + title); } catch (e) { /* toast 失败忽略 */ }
   }
 
   function runMultiAppAction(action) {
@@ -2807,28 +2895,40 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       }
       if (res && res.timedOut && res.rc === null) {
         showMultiAppResult('结果未知', '执行超时；请点「重新检查」确认状态后再操作。', 'warn');
+        toastMultiApp('执行超时，结果未知');
         return checkMultiApp();
       }
       if (res && res.spawnError) {
         showMultiAppResult('启动失败', res.spawnError, 'bad');
+        toastMultiApp('启动失败，请重新检查');
         return checkMultiApp();
       }
       if (result === 'busy') {
         showMultiAppResult('请稍候', msg || '另一个操作正在进行，请稍后再试。', 'warn');
+        toastMultiApp('已有操作进行中');
         return checkMultiApp();
       }
       if (result === 'fail' || (res && res.rc !== 0)) {
         /* U6：失败时脚本 MSG 原样保留（不拼接覆盖），状态区已按完整状态键渲染 */
         showMultiAppResult(verb + '失败', msg || ('退出码 ' + res.rc), 'bad');
+        toastMultiApp(verb + '失败');
         return checkMultiApp();
       }
       if (result === 'ok') {
         /* U3：等复核回包后再按真实 STATE/RUNTIME 决定语气，不盲信 RESULT=ok */
         return checkMultiApp().then(function () {
           multiAppActionVerdict(action, msg);
+          var s2 = state.multiApp;
+          var st2 = s2 ? String(s2.MULTIAPP_STATE || '') : '';
+          var rt2 = s2 ? String(s2.MULTIAPP_RUNTIME || '') : '';
+          var want = action === 'restore' ? 'off' : 'on';
+          toastMultiApp(st2 === want && rt2 === 'current'
+            ? (action === 'restore' ? '已关闭' : '已开启')
+            : '已执行，请复核状态');
         });
       }
       showMultiAppResult('结果未知', msg || '没有拿到明确结果；请点「重新检查」确认当前状态。', 'warn');
+      toastMultiApp('结果未知，请重新检查');
       return checkMultiApp();
     }, function (err) {
       state.multiAppBusy = false;
@@ -2836,6 +2936,7 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       showMultiAppResult(verb + '失败',
         String(err && err.message ? err.message : err) +
         '；请点「重新检查」确认当前状态。', 'bad');
+      toastMultiApp(verb + '失败');
       return checkMultiApp();
     });
   }
@@ -3775,14 +3876,20 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     /* 实验性功能：灰度入口 + companion 空转修复 + 多开/分身隔离支持 */
     $('btnExp').addEventListener('click', function () {
       var card = $('expCard');
-      var open = card.hidden;
-      card.hidden = !open;
-      if (open) { card.open = true; }   /* 一步展开，不用再点一次 summary */
-      this.setAttribute('aria-expanded', open ? 'true' : 'false');
-      state.soOpen = open;
+      var expanded = !card.hidden && card.open;
+      if (expanded) {
+        card.hidden = true;                 /* 已展开：再点入口收起整卡 */
+        this.setAttribute('aria-expanded', 'false');
+        state.soOpen = false;
+        cancelMultiAppConfirm(false);
+        return;
+      }
+      card.hidden = false;
+      card.open = true;                     /* 一步展开，不用再点一次 summary */
+      this.setAttribute('aria-expanded', 'true');
+      state.soOpen = true;
       /* 两项状态并行刷新：各自独立渲染，互不覆盖 */
-      if (open) { checkSo(); checkMultiApp(); }
-      else { cancelMultiAppConfirm(); }
+      checkSo(); checkMultiApp();
     });
     $('btnSoCheck').addEventListener('click', function () { checkSo(); });
     $('btnSoApply').addEventListener('click', function () { runSoAction('apply'); });
@@ -3800,6 +3907,25 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       }
     });
     renderMultiApp();
+    /* 入口按钮与卡片 summary 两级折叠同步；收起条目时取消未确认的二次确认 */
+    var expCardEl = $('expCard');
+    if (expCardEl) {
+      expCardEl.addEventListener('toggle', function () {
+        var b = $('btnExp');
+        var expanded = !expCardEl.hidden && expCardEl.open;
+        if (b) { b.setAttribute('aria-expanded', expanded ? 'true' : 'false'); }
+        state.soOpen = expanded;
+      });
+    }
+    var maItemEl = $('multiAppItem');
+    if (maItemEl) {
+      maItemEl.addEventListener('toggle', function () {
+        if (!maItemEl.open && state.multiAppConfirm) {
+          cancelMultiAppConfirm(false);
+          toastMultiApp('已取消（条目已收起）');
+        }
+      });
+    }
     $('btnRestart').addEventListener('click', function () {
       if (this.getAttribute('data-armed') === '1') {
         this.removeAttribute('data-armed');
