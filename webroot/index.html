@@ -378,7 +378,7 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
         <div id="multiAppConfirm" class="result warn" role="alert" hidden>
           <div class="r-title" id="multiAppConfirmTitle"></div>
           <div class="r-body" id="multiAppConfirmBody"></div>
-          <div class="muted small" id="multiAppConfirmCountdown" hidden></div>
+          <div class="muted small" id="multiAppConfirmCountdown" aria-hidden="true" hidden></div>
           <div class="btn-grid">
             <button type="button" class="btn primary act-btn" id="btnMultiAppConfirmGo">确认执行</button>
             <button type="button" class="btn ghost act-btn" id="btnMultiAppConfirmCancel">取消</button>
@@ -2344,18 +2344,34 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     recomputeExpBadge();
   }
 
-  /* 卡片摘要徽标：聚合两个实验项，异常优先；与行内 pill 的文案区分，避免同屏重复 */
+  /* 卡片摘要徽标：聚合两个实验项，异常优先；与行内 pill 的文案区分，避免同屏重复。
+     kind: good=已启用 / ok=默认 / partial=待对齐 / unavailable=不可用 / bad=读取失败 */
   function expAggState() {
     var so = state.so, ma = state.multiApp;
     var soSt = so ? String(so.SO_STATE || '') : '';
     var maSt = ma ? String(ma.MULTIAPP_STATE || '') : '';
-    var soTone = 'none', maTone = 'none';
-    if (state.soError) { soTone = 'bad'; }
-    else if (so) { soTone = soSt === 'patched' ? 'good' : (soSt === 'original' ? 'ok' : 'warn'); }
-    if (state.multiAppError) { maTone = 'bad'; }
-    else if (ma) { maTone = maSt === 'on' ? 'good' : (maSt === 'off' ? 'ok' : 'warn'); }
+    var soKind = 'none', maKind = 'none';
+    if (state.soError) { soKind = 'bad'; }
+    else if (so) {
+      if (soSt === 'patched') { soKind = 'good'; }
+      else if (soSt === 'original') { soKind = 'ok'; }
+      else if (soSt === 'partial') { soKind = 'partial'; }
+      else { soKind = 'unavailable'; }
+    }
+    if (state.multiAppError) { maKind = 'bad'; }
+    else if (ma) {
+      if (maSt === 'on') { maKind = 'good'; }
+      else if (maSt === 'off') { maKind = 'ok'; }
+      else if (maSt === 'partial') { maKind = 'partial'; }
+      else { maKind = 'unavailable'; }
+    }
+    var count = { bad: 0, unavailable: 0, partial: 0, good: 0 };
+    var kinds = [soKind, maKind];
+    for (var i = 0; i < kinds.length; i++) {
+      if (count[kinds[i]] !== undefined) { count[kinds[i]]++; }
+    }
     return {
-      so: soTone, ma: maTone,
+      so: soKind, ma: maKind, count: count,
       anyLoaded: !!(so || ma),
       busy: !!(state.soBusy || state.multiAppBusy),
       pending: !!(state.soPending && !so) || !!(state.multiAppPending && !ma)
@@ -2365,18 +2381,20 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
   function recomputeExpBadge() {
     var b = $('expBadge');
     if (!b) { return; }
-    var g = expAggState();
+    var g = expAggState(), c = g.count;
     var text = '未检查', cls = 'pill';
-    if (g.so === 'bad' || g.ma === 'bad') {
+    if (c.bad > 0) {
       text = '读取失败'; cls = 'pill bad';
     } else if (g.pending) {
       text = '检查中'; cls = 'pill info';
     } else if (g.busy) {
       text = '执行中…'; cls = 'pill info';
-    } else if (g.so === 'warn' || g.ma === 'warn') {
-      text = '1 项待处理'; cls = 'pill warn';
-    } else if (g.so === 'good' || g.ma === 'good') {
-      text = '1 项已启用'; cls = 'pill good';
+    } else if (c.unavailable > 0) {
+      text = c.unavailable + ' 项不可用'; cls = 'pill warn';
+    } else if (c.partial > 0) {
+      text = c.partial + ' 项待处理'; cls = 'pill warn';
+    } else if (c.good > 0) {
+      text = c.good + ' 项已启用'; cls = 'pill good';
     } else if (!g.anyLoaded) {
       text = '未检查'; cls = 'pill';
     } else {
@@ -2629,8 +2647,10 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
         if (!/重启/.test(hintText)) {
           hintText = hintText.replace(/[。.\s]+$/, '') + '（会重启 SI）。';
         }
+      } else if (hintText) {
+        hintText = hintText.replace(/[。.！!；;，,\s]+$/, '') + '；关闭后再开启会重新对齐（会重启 SI）。';
       } else {
-        hintText = (hintText ? hintText + ' ' : '') + '关闭后再开启会重新对齐（会重启 SI）。';
+        hintText = '关闭后再开启会重新对齐（会重启 SI）。';
       }
     }
     var hint = $('multiAppHint');
