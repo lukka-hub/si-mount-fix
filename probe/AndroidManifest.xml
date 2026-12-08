@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.si.dcimgrid"
-    android:versionCode="3"
-    android:versionName="1.2-fullprobe">
+    android:versionCode="4"
+    android:versionName="1.4-cloneprobe">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
 
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
@@ -14,9 +14,8 @@
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
 
     <application
-        android:label="DCIM Grid FullProbe"
+        android:label="分身隔离探针"
         android:allowBackup="false"
-        android:requestLegacyExternalStorage="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
             android:name=".MainActivity"

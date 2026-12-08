@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build the DCIMGrid full-probe APK from probe/src.
-# Keeps the original DCIMGrid.apk untouched; output is DCIMGrid-fullprobe.apk.
+# Build the clone/分身 isolation probe APK from probe/src.
+# Keeps the original DCIMGrid.apk and the old DCIMGrid-fullprobe.apk untouched;
+# output is DCIMGrid-cloneprobe.apk (versionCode 4 / 1.4-cloneprobe).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -9,8 +10,8 @@ BT="$SDK/build-tools/35.0.0"
 PLATFORM="$SDK/platforms/android-35"
 AJ="$PLATFORM/android.jar"
 LINK_JAR="${LINK_JAR:-$SDK/platforms/android-30/android.jar}"
-AAPT2="${AAPT2:-/usr/bin/aapt2}"
-ZIPALIGN="${ZIPALIGN:-/usr/bin/zipalign}"
+AAPT2="${AAPT2:-$(command -v aapt2 || printf %s /usr/bin/aapt2)}"
+ZIPALIGN="${ZIPALIGN:-$(command -v zipalign || printf %s /usr/bin/zipalign)}"
 D8="${D8:-$BT/d8}"
 APKSIGNER="${APKSIGNER:-$BT/apksigner}"
 
@@ -20,10 +21,10 @@ KEY_PASS="${KEY_PASS:-android}"
 KS_ALIAS="${KS_ALIAS:-androiddebugkey}"
 EXPECT_SHA256="${EXPECT_SHA256:-14:26:36:32:5C:5B:D2:8D:02:42:2E:7B:83:AC:17:B8:3F:D3:A4:4D:27:CB:0A:04:BA:27:AC:20:AE:D5:9A:ED}"
 
-VERSION_CODE=3
-VERSION_NAME="1.2-fullprobe"
-OUT="$ROOT/build-fullprobe"
-APK="$ROOT/DCIMGrid-fullprobe.apk"
+VERSION_CODE=4
+VERSION_NAME="1.4-cloneprobe"
+OUT="$ROOT/build-cloneprobe"
+APK="$ROOT/DCIMGrid-cloneprobe.apk"
 
 for f in "$AAPT2" "$ZIPALIGN" "$D8" "$APKSIGNER" "$AJ" "$KEYSTORE"; do
     if [ ! -e "$f" ]; then
@@ -37,14 +38,31 @@ rm -f "$APK" "$APK.idsig"
 mkdir -p "$OUT/classes" "$OUT/dex"
 
 echo "== aapt2 link"
-"$AAPT2" link \
-    -o "$OUT/base.apk" \
-    -I "$LINK_JAR" \
-    --manifest "$ROOT/AndroidManifest.xml" \
-    --min-sdk-version 29 \
-    --target-sdk-version 35 \
-    --version-code "$VERSION_CODE" \
-    --version-name "$VERSION_NAME"
+# 本机是 arm64，官方 build-tools 二进制是 x86-64 无法执行，aapt2 来自 Debian 包（2.19），
+# 解析不了 API35 扩展 android.jar 的 resources.arsc；清单/资源链接回退到 API23 平台 jar
+# （只用它的资源表；javac/d8 仍用 API35 android.jar）。SDK 树里放好 symlink 即可。
+link_apk() {
+    "$AAPT2" link \
+        -o "$OUT/base.apk" \
+        -I "$1" \
+        --manifest "$ROOT/AndroidManifest.xml" \
+        --min-sdk-version 29 \
+        --target-sdk-version 35 \
+        --version-code "$VERSION_CODE" \
+        --version-name "$VERSION_NAME"
+}
+if ! link_apk "$LINK_JAR"; then
+    echo "warn: aapt2 cannot parse LINK_JAR=$LINK_JAR, trying fallback resource jar" >&2
+    rm -f "$OUT/base.apk"
+    FALLBACK_JAR="$SDK/platforms/android-23/android.jar"
+    if [ -f "$FALLBACK_JAR" ]; then
+        link_apk "$FALLBACK_JAR"
+        echo "warn: used fallback resource jar $FALLBACK_JAR" >&2
+    else
+        echo "missing fallback resource jar: $FALLBACK_JAR" >&2
+        exit 1
+    fi
+fi
 
 echo "== javac"
 # shellcheck disable=SC2046
@@ -118,11 +136,11 @@ if ! grep -q "package: name='dev.si.dcimgrid'" "$OUT/badging.txt"; then
     echo "badging: package mismatch" >&2
     exit 1
 fi
-if ! grep -q "versionCode='3'" "$OUT/badging.txt"; then
+if ! grep -q "versionCode='4'" "$OUT/badging.txt"; then
     echo "badging: versionCode mismatch" >&2
     exit 1
 fi
-if ! grep -q "versionName='1.2-fullprobe'" "$OUT/badging.txt"; then
+if ! grep -q "versionName='1.4-cloneprobe'" "$OUT/badging.txt"; then
     echo "badging: versionName mismatch" >&2
     exit 1
 fi

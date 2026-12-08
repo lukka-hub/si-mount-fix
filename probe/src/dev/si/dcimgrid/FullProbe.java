@@ -9,6 +9,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.net.Uri;
@@ -97,6 +98,17 @@ final class FullProbe {
 
     private String writeResult = "SKIP";
 
+    // G 分身/隔离矩阵 → CLONE| 汇总行
+    private int gUser;
+    private boolean gClone;
+    private int gDcimFiles = -1;
+    private int gPicturesFiles = -1;
+    private int gMediaRows = -1;
+    private int gOpenOk;
+    private int gOpenAttempts;
+    private final List<Long> gPrimaryIds = new ArrayList<Long>();
+    private String gFirstImagePath;
+
     private FullProbe(Context ctx, ProbeLog log, Callback cb, String reason, String ts) {
         this.ctx = ctx;
         this.cr = ctx.getContentResolver();
@@ -106,6 +118,8 @@ final class FullProbe {
         this.ts = ts;
         this.pkg = ctx.getPackageName();
         this.uid = Process.myUid();
+        this.gUser = this.uid / 100000;
+        this.gClone = this.gUser != 0;
     }
 
     static void run(Context ctx, String reason, Callback cb) {
@@ -154,6 +168,8 @@ final class FullProbe {
             testD();
             progress("E 写测试");
             testE();
+            progress("G 分身/SI 矩阵");
+            testG();
         } catch (Throwable t) {
             line("TEST|FATAL|" + fmt(t));
         } finally {
@@ -164,6 +180,11 @@ final class FullProbe {
                     + "|write=" + writeResult;
             try {
                 line(summary);
+                line("CLONE|uid=" + uid + "|user=" + gUser + "|is_clone=" + gClone
+                        + "|dcim_files=" + gDcimFiles
+                        + "|pictures_files=" + gPicturesFiles
+                        + "|media_rows=" + gMediaRows
+                        + "|media_open_ok=" + gOpenOk + "/3");
                 line("DONE|file=" + esc(log.path()));
             } catch (Throwable t) {
                 // ProbeLog itself is exception-safe; nothing useful left to do.
@@ -1288,6 +1309,640 @@ final class FullProbe {
         line("TEST|E|write|final|res=" + writeResult + "|bytes=" + bytes
                 + "|name=" + name);
         line("TEST|E|end");
+    }
+
+    // ------------------------------------------------------------------ G
+    // 分身/存储根/目录扫描/MediaStore 矩阵/选择条件/files 模型/open/provider。
+    // 每条 TEST|G| 行独立 try/catch；失败写 res=FAIL|ex= 不中断整份报告。
+    private static final String[] G_DIRS = {
+            "DCIM", "DCIM/Camera", "Pictures", "Download",
+            "Documents", "Movies", "Music"
+    };
+    private static final String[] G_MS_COLS = {
+            "_id", "_data", "relative_path", "_display_name", "mime_type",
+            "_size", "bucket_id", "bucket_display_name", "owner_package_name",
+            "volume_name", "is_pending", "is_trashed", "date_added", "date_taken"
+    };
+    // 兼容降级：部分 ROM/被 SI 代理的 MediaProvider 会拒绝 date_taken 等列（Invalid column），
+    // 逐级退回更小的投影，仍记录 count/rows/res 与 dropped 列名。
+    private static final String[] G_MS_COLS_SAFE = {
+            "_id", "_data", "relative_path", "_display_name", "mime_type",
+            "_size", "bucket_id", "bucket_display_name", "owner_package_name",
+            "volume_name", "is_pending", "is_trashed", "date_added"
+    };
+    private static final String[] G_MS_COLS_MIN = {
+            "_id", "_data", "relative_path"
+    };
+
+    private void testG() {
+        line("TEST|G|begin");
+        try {
+            gUser = uid / 100000;
+            gClone = gUser != 0;
+            line("TEST|G|identity|uid=" + uid + "|user_id=" + gUser
+                    + "|is_clone=" + gClone + "|pkg=" + esc(pkg)
+                    + "|pid=" + Process.myPid() + "|proc=" + esc(readProcName()));
+        } catch (Throwable t) {
+            line("TEST|G|identity|res=FAIL|ex=" + fmt(t));
+        }
+        testGRoots();
+        testGDirs();
+        testGMatrix();
+        testGSelections();
+        testGFilesModel();
+        testGOpen();
+        testGProvider();
+        line("TEST|G|summary|dcim_files=" + gDcimFiles
+                + "|pictures_files=" + gPicturesFiles
+                + "|media_rows=" + gMediaRows
+                + "|media_open_ok=" + gOpenOk + "/3"
+                + "|media_open_attempts=" + gOpenAttempts
+                + "|first_image=" + esc(gFirstImagePath));
+        line("TEST|G|end");
+    }
+
+    private void testGRoots() {
+        try {
+            List<String[]> roots = new ArrayList<String[]>();
+            roots.add(new String[]{"emulated-0", "/storage/emulated/0"});
+            roots.add(new String[]{"emulated-user", "/storage/emulated/" + gUser});
+            String envPath = null;
+            try {
+                File env = Environment.getExternalStorageDirectory();
+                if (env != null) {
+                    envPath = env.getAbsolutePath();
+                }
+            } catch (Throwable t) {
+                line("TEST|G|root|tag=env-ext|res=FAIL|ex=" + fmt(t));
+            }
+            if (envPath != null) {
+                roots.add(new String[]{"env-ext", envPath});
+            }
+            for (String[] r : roots) {
+                try {
+                    File f = new File(r[1]);
+                    line("TEST|G|root|tag=" + r[0] + "|path=" + esc(r[1])
+                            + fileFacts(f));
+                } catch (Throwable t) {
+                    line("TEST|G|root|tag=" + r[0] + "|res=FAIL|ex=" + fmt(t));
+                }
+            }
+        } catch (Throwable t) {
+            line("TEST|G|roots|res=FAIL|ex=" + fmt(t));
+        }
+    }
+
+    private void testGDirs() {
+        try {
+            scanGTree("emulated-0", "/storage/emulated/0");
+            scanGTree("emulated-user", "/storage/emulated/" + gUser);
+        } catch (Throwable t) {
+            line("TEST|G|dirs|res=FAIL|ex=" + fmt(t));
+        }
+    }
+
+    private void scanGTree(String rootTag, String rootPath) {
+        for (String rel : G_DIRS) {
+            try {
+                scanGDir(rootTag, rootPath, rel);
+            } catch (Throwable t) {
+                line("TEST|G|dir|root=" + rootTag + "|rel=" + rel
+                        + "|res=FAIL|ex=" + fmt(t));
+            }
+        }
+    }
+
+    private void scanGDir(String rootTag, String rootPath, String rel) {
+        String path = rootPath + "/" + rel;
+        File dir = new File(path);
+        Boolean exists = null;
+        Boolean canRead = null;
+        int total = -1;
+        int images = -1;
+        String names = "none";
+        try {
+            exists = Boolean.valueOf(dir.exists());
+            canRead = Boolean.valueOf(dir.canRead());
+            if (exists.booleanValue() && dir.isDirectory()) {
+                File[] fs = dir.listFiles();
+                if (fs == null) {
+                    names = "null-listFiles";
+                } else {
+                    total = fs.length;
+                    int img = 0;
+                    int listed = 0;
+                    StringBuilder sb = new StringBuilder();
+                    for (File f : fs) {
+                        if (f == null) {
+                            continue;
+                        }
+                        String n = f.getName();
+                        if (isImageName(n)) {
+                            img++;
+                            if (gFirstImagePath == null && f.isFile()) {
+                                gFirstImagePath = f.getAbsolutePath();
+                            }
+                        }
+                        if (listed < 5) {
+                            listed++;
+                            if (sb.length() > 0) {
+                                sb.append(',');
+                            }
+                            sb.append(trunc(n, 60));
+                        }
+                    }
+                    images = img;
+                    names = sb.length() == 0 ? "empty" : sb.toString();
+                }
+            }
+        } catch (Throwable t) {
+            line("TEST|G|dir|root=" + rootTag + "|rel=" + rel + "|res=FAIL|ex=" + fmt(t));
+            return;
+        }
+        line("TEST|G|dir|root=" + rootTag + "|rel=" + rel + "|path=" + esc(path)
+                + "|exists=" + exists + "|canRead=" + canRead
+                + "|total=" + total + "|images=" + images
+                + "|names=" + esc(names));
+        // CLONE 汇总用 app 自身用户根（user0 → /storage/emulated/0，clone → /storage/emulated/999）。
+        if (rootPath.equals("/storage/emulated/" + gUser)) {
+            if ("DCIM".equals(rel)) {
+                gDcimFiles = images;
+            } else if ("Pictures".equals(rel)) {
+                gPicturesFiles = images;
+            }
+        }
+    }
+
+    private static boolean isImageName(String n) {
+        if (n == null) {
+            return false;
+        }
+        String l = n.toLowerCase(Locale.US);
+        return l.endsWith(".jpg") || l.endsWith(".jpeg") || l.endsWith(".png")
+                || l.endsWith(".gif") || l.endsWith(".webp") || l.endsWith(".heic");
+    }
+
+    private void testGMatrix() {
+        Uri primary = Uri.parse("content://media/external_primary/images/media");
+        Uri external = Uri.parse("content://media/external/images/media");
+        try {
+            queryGCount("external_primary/images/media", primary, "null");
+            gMediaRows = queryGFull("external_primary/images/media", primary, true);
+            queryGCount("external/images/media", external, "null");
+            queryGFull("external/images/media", external, false);
+        } catch (Throwable t) {
+            line("TEST|G|matrix|res=FAIL|ex=" + fmt(t));
+        }
+    }
+
+    private void queryGCount(String tag, Uri uri, String projTag) {
+        int count = -1;
+        boolean ok = false;
+        String err = "none";
+        Cursor c = null;
+        try {
+            c = cr.query(uri, null, null, null, null);
+            if (c == null) {
+                err = "cursor=null";
+            } else {
+                ok = true;
+                try {
+                    count = c.getCount();
+                } catch (Throwable t) {
+                    err = "getCount:" + fmt(t);
+                }
+            }
+        } catch (Throwable t) {
+            err = "query:" + fmt(t);
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        line("TEST|G|ms|uri=" + tag + "|proj=" + projTag + "|count=" + count
+                + "|res=" + (ok ? "OK" : "FAIL") + "|ex=" + err);
+    }
+
+    private int queryGFull(String tag, Uri uri, boolean collectIds) {
+        String[][] attempts = {
+                {"full", "none", "FULL"},
+                {"safe", "date_taken", "SAFE"},
+                {"min", "date_taken,mime,bucket,owner_pkg,volume,pending,trashed,date_added", "MIN"}
+        };
+        String projTag = "full";
+        String dropped = "none";
+        int count = -1;
+        int rows = 0;
+        String err = "none";
+        String queryErr = "none";
+        boolean ok = false;
+        Cursor c = null;
+        TreeMap<String, Integer> buckets = new TreeMap<String, Integer>();
+        for (int a = 0; a < attempts.length; a++) {
+            projTag = attempts[a][0];
+            dropped = attempts[a][1];
+            count = -1;
+            rows = 0;
+            ok = false;
+            err = "none";
+            c = null;
+            buckets.clear();
+            try {
+                c = cr.query(uri, projectionFor(attempts[a][2]), null, null, null);
+                if (c == null) {
+                    err = "cursor=null";
+                } else {
+                    ok = true;
+                    try {
+                        count = c.getCount();
+                    } catch (Throwable t) {
+                        err = "getCount:" + fmt(t);
+                    }
+                    while (rows < MAX_SCAN && c.moveToNext()) {
+                        rows++;
+                        long id = -1;
+                        try {
+                            id = c.getLong(c.getColumnIndex("_id"));
+                        } catch (Throwable ignored) {
+                        }
+                        String data = colString(c, "_data");
+                        String rel = colString(c, "relative_path");
+                        String bucket = colString(c, "bucket_display_name");
+                        String ownerPkg = colString(c, "owner_package_name");
+                        String mime = colString(c, "mime_type");
+                        long size = -1;
+                        try {
+                            int si = c.getColumnIndex("_size");
+                            if (si >= 0 && !c.isNull(si)) {
+                                size = c.getLong(si);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        if (collectIds && gPrimaryIds.size() < 3) {
+                            gPrimaryIds.add(Long.valueOf(id));
+                        }
+                        if (rows <= 10) {
+                            line("TEST|G|row|uri=" + tag + "|id=" + id
+                                    + "|_data=" + esc(trunc(data, 220))
+                                    + "|rel=" + esc(trunc(rel, 120))
+                                    + "|bucket=" + esc(trunc(bucket, 80))
+                                    + "|owner_pkg=" + esc(trunc(ownerPkg, 120))
+                                    + "|mime=" + esc(trunc(mime, 80))
+                                    + "|size=" + size);
+                        }
+                        if (bucket != null) {
+                            Integer n = buckets.get(bucket);
+                            buckets.put(bucket, n == null ? 1 : n + 1);
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                queryErr = fmt(t);
+                err = "query:" + queryErr;
+                ok = false;
+            } finally {
+                if (c != null) {
+                    try {
+                        c.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (ok) {
+                break;
+            }
+            if (a == attempts.length - 1) {
+                break;
+            }
+            line("TEST|G|ms|uri=" + tag + "|proj=" + projTag
+                    + "|res=RETRY|dropped=" + dropped + "|ex=" + trunc(queryErr, 300));
+        }
+        line("TEST|G|ms|uri=" + tag + "|proj=" + projTag + "|count=" + count
+                + "|rows=" + rows + "|dropped=" + dropped
+                + "|res=" + (ok ? "OK" : "FAIL") + "|ex=" + err);
+        line("TEST|G|buckets|uri=" + tag + "|top=" + esc(topBuckets(buckets, 20)));
+        return rows;
+    }
+
+    private static String[] projectionFor(String tag) {
+        if ("SAFE".equals(tag)) {
+            return G_MS_COLS_SAFE;
+        }
+        if ("MIN".equals(tag)) {
+            return G_MS_COLS_MIN;
+        }
+        return G_MS_COLS;
+    }
+
+    private static String topBuckets(TreeMap<String, Integer> map, int max) {
+        List<String> keys = new ArrayList<String>(map.keySet());
+        // 按计数降序（同计数按名字升序）；数据量很小，直接冒泡选择。
+        for (int i = 0; i < keys.size(); i++) {
+            int best = i;
+            for (int j = i + 1; j < keys.size(); j++) {
+                int cb = map.get(keys.get(best)).intValue();
+                int cj = map.get(keys.get(j)).intValue();
+                if (cj > cb || (cj == cb && keys.get(j).compareTo(keys.get(best)) < 0)) {
+                    best = j;
+                }
+            }
+            if (best != i) {
+                String tmp = keys.get(i);
+                keys.set(i, keys.get(best));
+                keys.set(best, tmp);
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        int n = Math.min(max, keys.size());
+        for (int i = 0; i < n; i++) {
+            if (sb.length() > 0) {
+                sb.append(',');
+            }
+            String k = keys.get(i);
+            sb.append(trunc(k, 60)).append(':').append(map.get(k).intValue());
+        }
+        return sb.length() == 0 ? "none" : sb.toString();
+    }
+
+    private void testGSelections() {
+        Uri primary = Uri.parse("content://media/external_primary/images/media");
+        selG("data-dcim-0", primary,
+                "_data LIKE '/storage/emulated/0/DCIM%'");
+        selG("data-dcim-user", primary,
+                "_data LIKE '/storage/emulated/" + gUser + "/DCIM%'");
+        selG("rel-dcim", primary, "relative_path LIKE 'DCIM/%'");
+        selG("rel-pictures", primary, "relative_path LIKE 'Pictures/%'");
+    }
+
+    private void selG(String tag, Uri uri, String sel) {
+        int count = -1;
+        boolean ok = false;
+        String err = "none";
+        Cursor c = null;
+        try {
+            c = cr.query(uri, new String[]{"_id"}, sel, null, null);
+            if (c == null) {
+                err = "cursor=null";
+            } else {
+                ok = true;
+                try {
+                    count = c.getCount();
+                } catch (Throwable t) {
+                    err = "getCount:" + fmt(t);
+                }
+            }
+        } catch (Throwable t) {
+            err = "query:" + fmt(t);
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        line("TEST|G|sel|tag=" + tag + "|sel=" + esc(sel) + "|count=" + count
+                + "|res=" + (ok ? "OK" : "FAIL") + "|ex=" + err);
+    }
+
+    private void testGFilesModel() {
+        Uri filePrimary = Uri.parse("content://media/external_primary/file");
+        Uri fileExternal = Uri.parse("content://media/external/file");
+        filesG("file-primary", filePrimary, null, "null");
+        filesG("file-primary", filePrimary, "media_type=1", "image");
+        filesG("file-external", fileExternal, null, "null");
+        filesG("file-external", fileExternal, "media_type=1", "image");
+    }
+
+    private void filesG(String uriTag, Uri uri, String sel, String selTag) {
+        int count = -1;
+        boolean ok = false;
+        String err = "none";
+        Cursor c = null;
+        try {
+            c = cr.query(uri, new String[]{"_id"}, sel, null, null);
+            if (c == null) {
+                err = "cursor=null";
+            } else {
+                ok = true;
+                try {
+                    count = c.getCount();
+                } catch (Throwable t) {
+                    err = "getCount:" + fmt(t);
+                }
+            }
+        } catch (Throwable t) {
+            err = "query:" + fmt(t);
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        line("TEST|G|files|uri=" + uriTag + "|sel=" + selTag + "|count=" + count
+                + "|res=" + (ok ? "OK" : "FAIL") + "|ex=" + err);
+    }
+
+    private void testGOpen() {
+        try {
+            Uri primary = Uri.parse("content://media/external_primary/images/media");
+            int n = Math.min(3, gPrimaryIds.size());
+            for (int i = 0; i < n; i++) {
+                gOpenAttempts++;
+                long id = gPrimaryIds.get(i).longValue();
+                Uri u = ContentUris.withAppendedId(primary, id);
+                openG(i, id, u);
+            }
+            if (n == 0) {
+                line("TEST|G|open|res=SKIP|reason=no-media-rows");
+            }
+            if (gFirstImagePath != null) {
+                fileG(gFirstImagePath);
+            } else {
+                line("TEST|G|fileopen|res=SKIP|reason=no-image-file");
+            }
+        } catch (Throwable t) {
+            line("TEST|G|open|res=FAIL|ex=" + fmt(t));
+        }
+    }
+
+    private void openG(int idx, long id, Uri u) {
+        ParcelFileDescriptor pfd = null;
+        android.content.res.AssetFileDescriptor afd = null;
+        InputStream in = null;
+        boolean ok = false;
+        int fd = -1;
+        long len = -1;
+        String read = "fail";
+        String hex = "";
+        String err = "none";
+        try {
+            pfd = cr.openFileDescriptor(u, "r");
+            if (pfd == null) {
+                err = "pfd=null";
+            } else {
+                fd = pfd.getFd();
+                try {
+                    afd = cr.openAssetFileDescriptor(u, "r");
+                    if (afd != null) {
+                        len = afd.getLength();
+                        in = afd.createInputStream();
+                    }
+                } catch (Throwable t) {
+                    err = "afd:" + fmt(t);
+                }
+                if (in == null) {
+                    in = new FileInputStream(pfd.getFileDescriptor());
+                }
+                byte[] buf = new byte[16];
+                int r = in.read(buf, 0, 16);
+                if (r > 0) {
+                    read = "ok";
+                    hex = hexOf(buf, r);
+                } else if (r == 0) {
+                    read = "eof";
+                }
+                ok = true;
+            }
+        } catch (Throwable t) {
+            err = fmt(t);
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (afd != null) {
+                try {
+                    afd.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (pfd != null) {
+                try {
+                    pfd.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (ok) {
+            gOpenOk++;
+        }
+        line("TEST|G|open|idx=" + idx + "|id=" + id + "|uri=" + esc(u.toString())
+                + "|res=" + (ok ? "OK" : "FAIL") + "|fd=" + fd + "|len=" + len
+                + "|read16=" + read + "|hex=" + hex + "|ex=" + err);
+    }
+
+    private void fileG(String path) {
+        FileInputStream in = null;
+        boolean ok = false;
+        String read = "fail";
+        String hex = "";
+        String err = "none";
+        try {
+            in = new FileInputStream(path);
+            byte[] buf = new byte[16];
+            int r = in.read(buf, 0, 16);
+            if (r > 0) {
+                read = "ok";
+                hex = hexOf(buf, r);
+            } else if (r == 0) {
+                read = "eof";
+            }
+            ok = true;
+        } catch (Throwable t) {
+            err = fmt(t);
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        line("TEST|G|fileopen|path=" + esc(path) + "|res=" + (ok ? "OK" : "FAIL")
+                + "|read16=" + read + "|hex=" + hex + "|ex=" + err);
+    }
+
+    private static String hexOf(byte[] b, int n) {
+        StringBuilder sb = new StringBuilder(n * 2);
+        for (int i = 0; i < n; i++) {
+            int v = b[i] & 0xff;
+            if (v < 16) {
+                sb.append('0');
+            }
+            sb.append(Integer.toHexString(v));
+        }
+        return sb.toString();
+    }
+
+    private void testGProvider() {
+        try {
+            String resolved = "none";
+            boolean client = false;
+            String err = "none";
+            try {
+                ProviderInfo pi = ctx.getPackageManager().resolveContentProvider("media", 0);
+                if (pi != null) {
+                    resolved = pi.packageName;
+                }
+            } catch (Throwable t) {
+                err = "resolve:" + fmt(t);
+            }
+            ContentProviderClient cpc = null;
+            try {
+                cpc = cr.acquireContentProviderClient("media");
+                client = cpc != null;
+            } catch (Throwable t) {
+                err = "client:" + fmt(t);
+            } finally {
+                if (cpc != null) {
+                    try {
+                        cpc.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            line("TEST|G|provider|authority=media|resolved_pkg=" + esc(resolved)
+                    + "|client=" + client + "|res=OK|ex=" + err);
+        } catch (Throwable t) {
+            line("TEST|G|provider|res=FAIL|ex=" + fmt(t));
+        }
+    }
+
+    private static String readProcName() {
+        InputStream in = null;
+        try {
+            in = new FileInputStream("/proc/self/cmdline");
+            byte[] buf = new byte[512];
+            int n = in.read(buf);
+            if (n <= 0) {
+                return "unknown";
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < n; i++) {
+                if (buf[i] == 0) {
+                    break;
+                }
+                sb.append((char) buf[i]);
+            }
+            return trunc(sb.toString(), 200);
+        } catch (Throwable t) {
+            return "ERR:" + t.getClass().getSimpleName();
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ utils

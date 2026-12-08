@@ -1,4 +1,4 @@
-# DCIMGrid 满探针（1.2-fullprobe）
+# DCIMGrid 探针：满探针（1.2-fullprobe，保留） + 分身隔离探针（1.4-cloneprobe）
 
 用于一次采集 SI 隔离 + 只授权 DCIM 时 DCIMGrid 读失败的全部链路证据。探针启动后自动运行，不依赖用户点“读取 DCIM”。
 
@@ -6,16 +6,17 @@
 
 | 项 | 值 |
 |---|---|
-| 包名 | `dev.si.dcimgrid` |
-| versionCode | `3` |
-| versionName | `1.2-fullprobe` |
+| 包名 | `dev.si.dcimgrid`（同包名、同签名，可直接覆盖安装并保留 SI 配置与权限） |
+| 当前版本 | `versionCode 4 / 1.4-cloneprobe`（新增分身/克隆 G 段与 `CLONE|` 汇总行） |
+| 旧版本 | `versionCode 3 / 1.2-fullprobe`（保留为 `probe/DCIMGrid-fullprobe.apk`，A–E 段） |
 | 签名 keystore | `/root/workspace/si-probe-app/debug.keystore`（alias `androiddebugkey`，store/key pass 均为 `android`） |
 | 证书 SHA256 | `14:26:36:32:5C:5B:D2:8D:02:42:2E:7B:83:AC:17:B8:3F:D3:A4:4D:27:CB:0A:04:BA:27:AC:20:AE:D5:9A:ED` |
-| APK（工作区） | `probe/DCIMGrid-fullprobe.apk` |
-| APK（手机安装用） | `/sdcard/Download/DSH-Go/DCIMGrid-fullprobe.apk` |
-| APK sha256 | `4dd06e5d3feccb3f2ed24f62d2085c0b555632d774bb5682a4e4fce3d063bbd4` |
+| APK（工作区） | `probe/DCIMGrid-cloneprobe.apk`（新）/ `probe/DCIMGrid-fullprobe.apk`（旧） |
+| 手机安装用 | `/sdcard/Download/DSH-Go/clone-diag/DCIMGrid-cloneprobe.apk`（诊断包内） |
+| 新 APK sha256 | `98e1a092759615292911e6867590c77f6901fb0b12bcb7fc2194203d5d1f65a7` |
+| 旧 APK sha256 | `4dd06e5d3feccb3f2ed24f62d2085c0b555632d774bb5682a4e4fce3d063bbd4` |
 
-与旧 `probe/DCIMGrid.apk` 同包名、同签名，`versionCode` 从 1 升到 3，可直接覆盖安装并保留原 SI 配置和已授予权限。旧 APK 未被覆盖。
+**分身/克隆场景请用 1.4-cloneprobe**：它在原有 A–E 探针之后新增 G 段（身份/是否分身、存储根、DCIM/Pictures 等目录直读、MediaStore 双 uri 矩阵与行转储、选择条件、files 模型、open 与真实图片直读、Provider 解析），并在 `SUMMARY` 后追加 `CLONE|` 汇总行。配套的一键收集脚本与用户说明见 [`tools/clone-diag/`](../tools/clone-diag/)。
 
 ## 安装
 

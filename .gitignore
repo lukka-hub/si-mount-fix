@@ -13,3 +13,6 @@ tools/si-diag-mt.sh
 tools/si-diag-mt.author-2064.sh
 tools/si-oneclick.sh
 tools/si-fullprobe-read.sh
+
+# 分身隔离探针构建产物
+probe/build-cloneprobe/

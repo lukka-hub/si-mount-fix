@@ -1,4 +1,4 @@
-> 本文件描述旧的最小探针（DCIMGrid.apk）。满探针 1.1-fullprobe 见 [README-fullprobe.md](README-fullprobe.md)。
+> 本文件描述旧的最小探针（DCIMGrid.apk）。满探针与分身隔离探针见 [README-fullprobe.md](README-fullprobe.md)。
 
 # DCIMGrid 最小探针
 
