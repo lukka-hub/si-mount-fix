@@ -4,7 +4,7 @@
 
 - 模块：v2.2.4 / versionCode 2240
 - 兼容层：`main.dex` **不变**，101,308 B / `791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1`（与 v2.2.3 相同，可原地升级）
-- 模块包：`si-mount-fix-v2.2.4.zip`，214,748 B / `b341249a61da4b55f5738bf3d2a1458ea8d5fce52d48374ea947293b6061b830`（构建可复现）
+- 模块包：`si-mount-fix-v2.2.4.zip`，215,004 B / `64d96fcb50628c069089e454d6ea07245f07a89b7908f1035aeff10aff69685b`（构建可复现）
 - 交付目录：工作区 `dist/v2.2.4/`；手机 `/sdcard/Download/DSH-Go/si-mount-fix-v2.2.4/`
 
 ## 本版内容
