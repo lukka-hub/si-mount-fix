@@ -42,9 +42,9 @@ sha_of() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
 size_of() { wc -c < "$1" 2>/dev/null | tr -d '[:space:]'; }
 
 ASSET_SHA=$(sha_of "$ASSET_REAL")
-PATCH_SHA_EXPECT=791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1
+PATCH_SHA_EXPECT=5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9
 ORIGINAL_SHA_EXPECT=a407674bba778267bac3d50bbdf528fa72fc219f46ef0463ad91bc58a56e82b9
-PATCH_SIZE_EXPECT=101308
+PATCH_SIZE_EXPECT=101488
 ORIGINAL_SIZE_EXPECT=90740
 LEGACY_SHA_EXPECT=5413a01b6c49f360f3851af60be8820fcb8a4595d0c15697fcebac88b6d73891
 LEGACY_SIZE_EXPECT=88336
@@ -53,7 +53,7 @@ LEGACY_SIZE_EXPECT=88336
 [ -f "$ASSET_REAL" ] && ok "兼容性检测资产存在" || bad "兼容性检测资产不存在：$ASSET_REAL"
 [ "$ASSET_SHA" = "$PATCH_SHA_EXPECT" ] && ok "兼容性检测资产 sha256 正确" \
   || bad "兼容性检测资产 sha256 不对：$ASSET_SHA"
-[ "$(size_of "$ASSET_REAL")" = "$PATCH_SIZE_EXPECT" ] && ok "兼容性检测资产大小 101308 B" \
+[ "$(size_of "$ASSET_REAL")" = "$PATCH_SIZE_EXPECT" ] && ok "兼容性检测资产大小 101488 B" \
   || bad "兼容性检测资产大小不对：$(size_of "$ASSET_REAL")"
 extra_asset=0
 for _f in assets/*; do
@@ -1351,10 +1351,10 @@ grep -q '版本不匹配时不能用原版备份覆盖' scripts/si-patch.sh \
   && ok "U2：CLI restore 版本门禁" || bad "U2 CLI 没有版本门禁"
 grep -q 'assets/main.dex' tools/build.sh && ok "构建脚本包含 main.dex 资产" \
   || bad "构建脚本没有 main.dex 资产"
-grep -q 'PATCH_SHA=791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1' tools/build.sh && ok "构建脚本校验通用 dex 完整 sha" \
+grep -q 'PATCH_SHA=5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9' tools/build.sh && ok "构建脚本校验通用 dex 完整 sha" \
   || bad "构建脚本没有校验通用 dex sha"
-grep -q 'PATCH_SIZE_EXPECT=101308' tools/build.sh && grep -q 'PATCH_SIZE" = "$PATCH_SIZE_EXPECT' tools/build.sh \
-  && ok "构建脚本校验通用 dex 大小（101308）" \
+grep -q 'PATCH_SIZE_EXPECT=101488' tools/build.sh && grep -q 'PATCH_SIZE" = "$PATCH_SIZE_EXPECT' tools/build.sh \
+  && ok "构建脚本校验通用 dex 大小（101488）" \
   || bad "构建脚本没有校验通用 dex 大小"
 grep -q 'siPatchModule' tools/build.sh && grep -q 'siPatchTarget' tools/build.sh \
   && ok "构建脚本校验适用模块/目标字段" || bad "构建脚本没有校验适用字段"
@@ -1374,10 +1374,10 @@ grep -q 'raw/main/CHANGELOG.md' update.json && ok "update.json 指向 CHANGELOG"
   || bad "update.json 没指向 CHANGELOG"
 grep -q 'CHANGELOG.md' tools/build.sh && ok "构建脚本打包 CHANGELOG" \
   || bad "构建脚本没有打包 CHANGELOG"
-grep -q '101,308' README.md && grep -q '791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1' README.md \
+grep -q '101,308' README.md && grep -q '5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9' README.md \
   && grep -q 'v2.2.4' README.md && grep -q 'versionCode 2240' README.md \
   && ok "README 写通用 dex 大小/完整哈希及 v2.2.4/2240" || bad "README 哈希/大小/版本不对"
-grep -q '791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1' CHANGELOG.md \
+grep -q '5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9' CHANGELOG.md \
   && ok "CHANGELOG 写完整通用 dex 哈希" || bad "CHANGELOG 哈希不对"
 grep -q '5413a01b6c49f360f3851af60be8820fcb8a4595d0c15697fcebac88b6d73891' README.md CHANGELOG.md \
   && ok "README/CHANGELOG 写完整旧补丁哈希" || bad "README/CHANGELOG 缺少旧补丁哈希"

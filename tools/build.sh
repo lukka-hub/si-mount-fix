@@ -18,8 +18,8 @@ REPO_URL=https://github.com/lukka-hub/si-mount-fix
 UPDATE_JSON_URL=$REPO_URL/raw/main/update.json
 # 兼容性检测 dex：只替换 zygisk-storage-isolation 的 main.dex，重启手机后由 Zygisk 模块加载。
 PATCH_ASSET=assets/main.dex
-PATCH_SHA=791d8433bf606a2e2ac3adf5efc0736bd26db8def78f6d64af99ed71049a56d1
-PATCH_SIZE_EXPECT=101308
+PATCH_SHA=5e45e38d9f847256ea505806ea5e4f2f920cba4551dec2ab74164266960d8ff9
+PATCH_SIZE_EXPECT=101488
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'build: %s\n' "$*" >&2; exit 1; }
