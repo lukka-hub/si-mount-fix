@@ -51,4 +51,4 @@ v2.2.4 的 GitHub Release 尚在发布流程中：`update.json` 指向的资产�
 - 构建：`SKIP_TESTS=1 sh tools/build.sh` 可复现（zip 内 20 文件 + 7 目录，脚本 755 / 其它 644）。
 - 测试：`sh tools/run-tests.sh` 23 项全 PASS（约 290–300s）；`tools/multiapp.test.sh` 224 断言 bash/mksh 双 PASS；shellcheck `-S warning` 通过。
 - 真机：设备已安装 v2.2.4 并重启，`si-multiapp.sh check` = on / applied / SDK37 / SI355 / server+daemon patched / runtime current / users 0,999；分身 user999 实例挂载 root=`/999/Android/data/<包>/sdcard`，机主 user0 root=`/0/...`；基础灰测（按本交付 manifest 逻辑）真机 PASS=33 / WARN=0 / FAIL=0。
-- 说明：最终交付 zip 相对上述真机验证的候选包仅多出文档/测试与卸载脚本兜底改动（运行期脚本无行为变化，`main.dex` 相同）。
+- 说明：最终交付 zip 相对上述真机验证的候选包，差异仅为文档/测试、`CHANGELOG`/`README`、卸载脚本兜底与 `si-diag` 诊断段；常驻运行期脚本（守护/事件/修复/多开补丁脚本）与 `main.dex` 完全相同。
