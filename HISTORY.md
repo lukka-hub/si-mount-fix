@@ -385,13 +385,20 @@
 - **实现（实验性，默认关闭）**：WebUI「实验性功能」新增开关；只对当前适配的 SI 两个核心文件
   做极少量字节修改——server dex 改 1 个字节并同步头部 checksum/signature（仅 SDK 37），
   daemon 加一条“仅用户号 999 映射为 0”的条件分支（复用 BIND_NOW 下不可达的 PLT0 入口前
-  16 字节作为代码洞）。先备份、`chattr +i`、重启 SI 生效；关闭时还原并重启 SI。
-  开机 `service.sh` 后台 `ensure` 自动对齐，门禁失效时自动关闭还原；`uninstall.sh` 先还原。
-- **门禁**：Android 15/16/17；增强模块 v29.0.1（versionCode 89）；SI 服务端/守护文件大小与
-  sha256 精确匹配；除机主与分身用户外没有其它用户。任一不符拒绝开启、不修改文件。
-- **验证方式**：设备机制验证——列表出现机主与分身两条条目；分身实例 `/storage/emulated/0`
-  mountinfo 指向分身自己的沙箱、可写入；机主挂载与写入落点无变化；`chattr +i` 后重启 SI
-  补丁保持；还原后回到原版哈希。脚本每次打/还原后回读 sha256 校验，失败自动回滚。
+  16 字节作为代码洞）。先备份（目录 700 / 文件 600）、`chattr +i`、重启 SI 生效；关闭时还原
+  并重启 SI。开机 `service.sh` 后台 `ensure`（先等 boot_completed，最多约 120 秒）自动对齐；
+  `uninstall.sh` 先用 `check` 判定再执行 `disable --force`，失败保留 `multiapp-backup` 并打印
+  恢复命令。
+- **门禁（R1 审查后加固）**：Android 15/16/17；增强模块 v29.0.1（versionCode 89）；只认已适配的
+  SI 版本 355，服务端/守护文件大小与 sha256 精确匹配；用户门禁优先 `pm list users`
+  （较新系统 userlist.xml 为二进制；文本 XML 与 `cmd user list` 兜底），读不到时 fail-open 但以
+  `MULTIAPP_USERS=unknown` 可观测。SI 升级/文件未知时 `MULTIAPP_STATE=unsupported`，开机
+  自动关闭：按 sha 扫描任意版本文件名的已知补丁反向还原、删开关记录；还原不完整时保留记录与
+  备份并在 `multiapp.log` 提示。`restore --force` 才允许用备份整份恢复未知版本文件。
+- **验证方式**：R1 修复后真机只读复核——重启后模块 v2.2.4，`check` 为 `STATE=on /
+  RUNTIME=current`、运行中 SI 守护的 exe 哈希为补丁版，分身与机主实例的 mountinfo/隔离行为
+  符合预期，SI 启动日志无 fatal（见 [docs/multiapp.md](docs/multiapp.md) 第 8 节）；另有脚本
+  回读 sha256、门禁拒绝、`disable`/`ensure` 与 10 键输出契约的单测覆盖。
 - **版本**：`v2.2.4` / `versionCode 2240`；`main.dex` 不变（101,308 B / `791d8433…`），
   默认行为不变。
 

@@ -16,8 +16,9 @@
 #   - 两个文件打补丁后 chattr +i，避免 SI 开机自检时被覆盖；开机时 ensure 会再对齐一次。
 #
 # 安全边界：
-#   - 只支持当前适配的 SI 版本（文件大小/sha256 全部精确匹配才动手，否则拒绝）。
-#   - 只支持「除 0（机主）与 999（分身）外没有其它用户」的设备；检测到工作资料/其它
+#   - 只支持已适配的 SI 版本（版本号白名单 + 文件大小/sha256 精确匹配；任一不符就拒绝，
+#     已开启的设备在开机时自动关闭并尽量还原原版文件）。
+#   - 只支持「除 0（机主）与分身用户 999 外没有其它用户」的设备；检测到工作资料/其它
 #     用户时拒绝开启，并在开机 ensure 时自动关闭。
 #   - 不改 SI 配置、不改 main.dex、不联网；关闭开关会恢复原版文件并重启 SI。
 #
@@ -26,11 +27,12 @@
 #   sh si-multiapp.sh apply            开启：门禁 -> 备份 -> 打补丁 -> 重启 SI -> 复检
 #   sh si-multiapp.sh restore          关闭：还原 -> 重启 SI -> 复检
 #   sh si-multiapp.sh restore --force  当前文件未知但备份有效时，用备份整份恢复
-#   sh si-multiapp.sh ensure [--boot]  开机/卸载后对齐状态（幂等，不阻断开机）
+#   sh si-multiapp.sh disable [--force] 内部/卸载用：还原后不要求 SI 复检（幂等）
+#   sh si-multiapp.sh ensure [--boot]  开机对齐：等 boot_completed 后幂等修正/自动关闭
 #   sh si-multiapp.sh status           给人看的一行状态
 #
-# 输出（check/apply/restore 共用，apply/restore 额外带 MULTIAPP_RESULT）：
-#   MULTIAPP_STATE=off|on|partial|unsupported|unknown
+# 输出（check 一定有；apply/restore/disable 动作后同样输出状态键）：
+#   MULTIAPP_STATE=off|on|partial|unsupported
 #   MULTIAPP_APPLIED=0|1
 #   MULTIAPP_SDK=<数字>
 #   MULTIAPP_SI_VERSION=<数字>
@@ -38,8 +40,10 @@
 #   MULTIAPP_DAEMON=original|patched|unknown
 #   MULTIAPP_RUNTIME=current|stale|down|unknown
 #   MULTIAPP_SERVER_PATCH_NEEDED=0|1
+#   MULTIAPP_USERS=<逗号分隔用户列表|unknown>
 #   MULTIAPP_MSG=<原因或提示>
-# 退出码：0 成功 / 1 失败 / 2 被锁或环境不满足（unsupported 也是 1，除 check 外）。
+#   MULTIAPP_RESULT=ok|fail|busy（apply/restore/disable 才有）
+# 退出码：0 成功 / 1 失败 / 2 被锁或用法错误。
 LC_ALL=C
 export LC_ALL
 
@@ -47,11 +51,11 @@ case "$0" in */*) D=${0%/*} ;; *) D=. ;; esac
 MODDIR=${SI_MOD:-$D/..}
 DATA=${SI_DATA:-/data/adb/si-mount-fix}
 
-SI_DIR=${SI_MULTIAPP_SI_DIR:-/data/adb/storage-isolation}
-SI_BIN=${SI_MULTIAPP_SI_BIN:-$SI_DIR/bin}
-SI_ZM=${SI_MULTIAPP_ZM:-/data/adb/modules/zygisk-storage-isolation}
-OWN_PROP=${SI_MULTIAPP_OWN_PROP:-$MODDIR/module.prop}
-SI_MODULE_PROP=${SI_MULTIAPP_SI_MODULE_PROP:-$SI_ZM/module.prop}
+SI_DIR=/data/adb/storage-isolation
+SI_BIN=$SI_DIR/bin
+SI_ZM=/data/adb/modules/zygisk-storage-isolation
+OWN_PROP=$MODDIR/module.prop
+SI_MODULE_PROP=$SI_ZM/module.prop
 
 MARKER=$DATA/multiapp.state
 BACKUP_DIR=$DATA/multiapp-backup
@@ -86,21 +90,23 @@ DAEMON_FWD_CAVE='\344\043\100\271\237\234\017\161\344\003\204\032\353\366\377\02
 DAEMON_REV_BR='\344\043\100\271'
 DAEMON_REV_CAVE='\360\173\277\251\020\000\000\260\021\336\104\371\020\342\046\221'
 
+# 已适配的 SI 服务端/守护版本（只认这些；SI 升级后自动关闭）
+ADAPTED_SI_VERSION=355
 CLONE_USER_ID=999
+BOOT_WAIT_MAX=120
 
 # ---- 测试钩子（只在 SI_TEST=1 时生效）----------------------------------------
 if [ "$SI_TEST" = 1 ]; then
-  [ -n "${SI_PATCH_DATA:-}" ] && DATA=$SI_PATCH_DATA
   [ -n "${SI_MULTIAPP_DATA:-}" ] && DATA=$SI_MULTIAPP_DATA
   [ -n "${SI_MULTIAPP_SI_DIR:-}" ] && SI_DIR=$SI_MULTIAPP_SI_DIR
   [ -n "${SI_MULTIAPP_SI_BIN:-}" ] && SI_BIN=$SI_MULTIAPP_SI_BIN
   [ -n "${SI_MULTIAPP_ZM:-}" ] && SI_ZM=$SI_MULTIAPP_ZM
   [ -n "${SI_MULTIAPP_OWN_PROP:-}" ] && OWN_PROP=$SI_MULTIAPP_OWN_PROP
   [ -n "${SI_MULTIAPP_SI_MODULE_PROP:-}" ] && SI_MODULE_PROP=$SI_MULTIAPP_SI_MODULE_PROP
+  [ -n "${SI_MULTIAPP_LOG:-}" ] && LOG=$SI_MULTIAPP_LOG
   MARKER=$DATA/multiapp.state
   BACKUP_DIR=$DATA/multiapp-backup
   LOCKDIR=$DATA/.si-multiapp.lock
-  LOG=$DATA/multiapp.log
   # 小样本扮演真实文件：覆盖大小/哈希/偏移/补丁字节，便于宿主机单测。
   [ -n "${SI_MULTIAPP_SERVER_SIZE:-}" ] && SERVER_SIZE=$SI_MULTIAPP_SERVER_SIZE
   [ -n "${SI_MULTIAPP_SERVER_ORIG_SHA:-}" ] && SERVER_ORIG_SHA=$SI_MULTIAPP_SERVER_ORIG_SHA
@@ -120,7 +126,6 @@ if [ "$SI_TEST" = 1 ]; then
   [ -n "${SI_MULTIAPP_DAEMON_FWD_CAVE:-}" ] && DAEMON_FWD_CAVE=$SI_MULTIAPP_DAEMON_FWD_CAVE
   [ -n "${SI_MULTIAPP_DAEMON_REV_CAVE:-}" ] && DAEMON_REV_CAVE=$SI_MULTIAPP_DAEMON_REV_CAVE
 fi
-[ -n "${SI_MULTIAPP_LOG:-}" ] && LOG=$SI_MULTIAPP_LOG
 
 # ---- 基础工具 -----------------------------------------------------------------
 log_line() {
@@ -156,7 +161,7 @@ read_prop() {   # $1=prop 文件 $2=键
 }
 
 read_sdk() {
-  if [ -n "${SI_MULTIAPP_SDK:-}" ] && [ "$SI_TEST" = 1 ]; then
+  if [ "$SI_TEST" = 1 ] && [ -n "${SI_MULTIAPP_SDK:-}" ]; then
     printf '%s\n' "$SI_MULTIAPP_SDK"
     return 0
   fi
@@ -170,34 +175,56 @@ read_si_version() {
   printf '%s\n' "$_v"
 }
 
+# 用户列表：优先 pm/cmd（root 下可用），文本 XML 兜底。
+# A17 起 /data/system/users/userlist.xml 是 ABX 二进制，sed 解析必然为空，不能当作“没有用户”。
 list_users() {
-  if [ -n "${SI_MULTIAPP_USERS:-}" ] && [ "$SI_TEST" = 1 ]; then
+  if [ "$SI_TEST" = 1 ] && [ -n "${SI_MULTIAPP_USERS_FAIL:-}" ]; then
+    return 1
+  fi
+  if [ "$SI_TEST" = 1 ] && [ -n "${SI_MULTIAPP_USERS:-}" ]; then
     printf '%s\n' "$SI_MULTIAPP_USERS" | tr ' \t,' '\n' | sed '/^$/d'
     return 0
   fi
-  if [ -r /data/system/users/userlist.xml ]; then
-    sed -n 's/.*<user id="\([0-9][0-9]*\)".*/\1/p' /data/system/users/userlist.xml 2>/dev/null
-    return 0
+  _pm=pm
+  if [ "$SI_TEST" = 1 ] && [ -n "${SI_MULTIAPP_PM_CMD:-}" ]; then _pm=$SI_MULTIAPP_PM_CMD; fi
+  if command -v "$_pm" >/dev/null 2>&1; then
+    _out=$(timeout 5 "$_pm" list users 2>/dev/null) || _out=''
+    _ids=$(printf '%s\n' "$_out" | sed -n 's/.*UserInfo{\([0-9][0-9]*\):.*/\1/p')
+    if [ -n "$_ids" ]; then
+      printf '%s\n' "$_ids"
+      return 0
+    fi
   fi
-  if command -v pm >/dev/null 2>&1; then
-    pm list users 2>/dev/null | sed -n 's/.*UserInfo{\([0-9][0-9]*\):.*/\1/p'
-    return 0
+  if [ -r /data/system/users/userlist.xml ]; then
+    _ids=$(sed -n 's/.*<user id="\([0-9][0-9]*\)".*/\1/p' /data/system/users/userlist.xml 2>/dev/null)
+    if [ -n "$_ids" ]; then
+      printf '%s\n' "$_ids"
+      return 0
+    fi
+  fi
+  if command -v cmd >/dev/null 2>&1; then
+    _ids=$(timeout 5 cmd user list 2>/dev/null | sed -n 's/.*UserInfo{\([0-9][0-9]*\):.*/\1/p')
+    if [ -n "$_ids" ]; then
+      printf '%s\n' "$_ids"
+      return 0
+    fi
   fi
   return 1
 }
 
-# 返回 0=用户组合可支持；1=存在其它用户
+# 返回 0=可支持；1=存在其它用户。USERS_LIST 供 check 输出可观测性（unknown=读不到）。
 users_ok() {
-  _ids=$(list_users 2>/dev/null) || return 0   # 读不到用户列表时交给其它门禁，不做额外拦截
-  [ -n "$_ids" ] || return 0
-  _foreign=''
-  for _u in $_ids; do
+  USERS_LIST=''
+  _ids=$(list_users 2>/dev/null) || { USERS_LIST='unknown'; return 0; }   # 读不到：fail-open 但可观测
+  [ -n "$_ids" ] || { USERS_LIST='unknown'; return 0; }
+  USERS_LIST=$(printf '%s\n' "$_ids" | sed '/^$/d' | sort -u | tr '\n' ',' | sed 's/,$//')
+  for _u in $(printf '%s\n' "$_ids" | sed '/^$/d'); do
     case "$_u" in
       ''|0|"$CLONE_USER_ID") ;;
-      *) _foreign="$_foreign $_u" ;;
+      *) return 1 ;;
     esac
   done
-  [ -z "$_foreign" ]
+  return 0
 }
 
 # ---- 文件状态 -----------------------------------------------------------------
@@ -221,24 +248,41 @@ backup_path() { printf '%s/%s.orig\n' "$BACKUP_DIR" "$1"; }
 
 backup_file() {   # $1=源文件 $2=名字
   mkdir -p "$BACKUP_DIR" 2>/dev/null || return 1
+  chmod 700 "$BACKUP_DIR" 2>/dev/null
   _bp=$(backup_path "$2")
   _sh=$(hash_file "$1") || return 1
-  if [ -f "$_bp" ] && [ "$(hash_file "$_bp")" = "$_sh" ]; then return 0; fi
+  if [ -f "$_bp" ] && [ "$(hash_file "$_bp")" = "$_sh" ]; then chmod 600 "$_bp" 2>/dev/null; return 0; fi
   cp -f "$1" "$_bp" 2>/dev/null || return 1
+  chmod 600 "$_bp" 2>/dev/null
   [ "$(hash_file "$_bp")" = "$_sh" ]
 }
 
 # ---- 门禁 ---------------------------------------------------------------------
-# 全局收集：GATE_OK=1/0、GATE_MSG、SDK、SIVER、SERVER_PATCH_NEEDED
+# 全局收集：GATE_OK、GATE_MSG、SDK、SIVER、SERVER_PATCH_NEEDED、USERS_KNOWN/USERS_LIST
 collect_gates() {
   GATE_OK=1
   GATE_MSG=''
+  SERVER_PATCH_NEEDED=0
+  USERS_LIST='unknown'
   SDK=$(read_sdk)
   case "$SDK" in 35|36|37) ;; *) GATE_OK=0; GATE_MSG="系统版本不支持（$SDK）";; esac
   SIVER=$(read_si_version) || { GATE_OK=0; GATE_MSG='未找到 SI 版本信息'; SIVER=''; }
   if [ -n "$SIVER" ]; then
-    [ -f "$(server_path "$SIVER")" ] || { GATE_OK=0; GATE_MSG='缺少 SI 服务端文件'; }
-    [ -f "$(daemon_path "$SIVER")" ] || { GATE_OK=0; GATE_MSG='缺少 SI 守护文件'; }
+    if [ "$SIVER" != "$ADAPTED_SI_VERSION" ]; then
+      GATE_OK=0
+      GATE_MSG="SI 版本未适配（当前 $SIVER）"
+    else
+      _ss=$(server_state "$SIVER")
+      _ds=$(daemon_state "$SIVER")
+      case "$_ss" in
+        original|patched) ;;
+        *) GATE_OK=0; GATE_MSG='SI 服务端文件版本未知' ;;
+      esac
+      case "$_ds" in
+        original|patched) ;;
+        *) GATE_OK=0; GATE_MSG='SI 守护文件版本未知' ;;
+      esac
+    fi
   fi
   # 增强模块版本：与本模块 module.prop 里适配的版本一致
   _want_v=$(read_prop "$OWN_PROP" siPatchVersion)
@@ -261,20 +305,23 @@ collect_gates() {
 
 # ---- 状态收集 -----------------------------------------------------------------
 MARKER_APPLIED=0
-
 read_marker() {
   MARKER_APPLIED=0
   [ -f "$MARKER" ] || return 0
   MARKER_APPLIED=1
 }
-write_marker() {   # $1=sdk $2=si version
+
+write_marker() {   # $1=sdk $2=si version；写后回读校验
   mkdir -p "$DATA" 2>/dev/null
-  printf 'v1\napplied=1\nsdk=%s\nsi=%s\nts=%s\n' "$1" "$2" "$(date +%s 2>/dev/null)" > "$MARKER" 2>/dev/null
+  printf 'v1\napplied=1\nsdk=%s\nsi=%s\nts=%s\n' "$1" "$2" "$(date +%s 2>/dev/null)" > "$MARKER" 2>/dev/null || return 1
+  grep -q '^applied=1$' "$MARKER" 2>/dev/null || return 1
+  return 0
 }
+
 remove_marker() { rm -f "$MARKER" 2>/dev/null; }
 
 runtime_state() {   # 期望的守护文件状态：$1=patched|original
-  if [ -n "${SI_MULTIAPP_RUNTIME_FORCE:-}" ]; then
+  if [ "$SI_TEST" = 1 ] && [ -n "${SI_MULTIAPP_RUNTIME_FORCE:-}" ]; then
     printf '%s\n' "$SI_MULTIAPP_RUNTIME_FORCE"
     return 0
   fi
@@ -297,36 +344,33 @@ collect_state() {
   collect_gates
   read_marker
   SS='n/a'; DS='unknown'
-  if [ -n "$SIVER" ] && [ "$SERVER_PATCH_NEEDED" = 1 ]; then
-    SS=$(server_state "$SIVER")
-  elif [ -n "$SIVER" ] && [ "$SERVER_PATCH_NEEDED" = 0 ]; then
-    SS='n/a'
+  if [ -n "$SIVER" ]; then
+    _need_srv=0
+    [ "$SERVER_PATCH_NEEDED" = 1 ] && _need_srv=1
+    if [ "$_need_srv" = 1 ]; then
+      SS=$(server_state "$SIVER")
+    fi
+    DS=$(daemon_state "$SIVER")
   fi
-  if [ -n "$SIVER" ]; then DS=$(daemon_state "$SIVER"); fi
 
   _want_daemon='original'
   [ "$MARKER_APPLIED" = 1 ] && _want_daemon='patched'
   RT=$(runtime_state "$_want_daemon")
 
-  _need_server=0
-  [ "$SERVER_PATCH_NEEDED" = 1 ] && _need_server=1
-
   if [ "$GATE_OK" = 0 ]; then
     STATE='unsupported'
   elif [ "$MARKER_APPLIED" = 1 ]; then
-    if { [ "$_need_server" = 0 ] || [ "$SS" = patched ]; } && [ "$DS" = patched ]; then
+    if { [ "$SERVER_PATCH_NEEDED" = 0 ] || [ "$SS" = patched ]; } && [ "$DS" = patched ]; then
       STATE='on'
-    elif [ "$SS" = original ] && [ "$DS" = original ]; then
+    elif [ "$SS" = original ] || [ "$SS" = 'n/a' ]; then
       STATE='partial'
-      GATE_MSG='开关已开启但补丁被覆盖，开机或点「检查」会重新对齐'
+      GATE_MSG='开关已开启但补丁被覆盖，开机或重新开启会重新对齐'
     else
       STATE='partial'
       GATE_MSG='补丁状态不完整'
     fi
   else
-    if [ "$SS" = original ] && [ "$DS" = original ]; then
-      STATE='off'
-    elif [ "$SS" = 'n/a' ] && [ "$DS" = original ]; then
+    if { [ "$SS" = original ] || [ "$SS" = 'n/a' ]; } && [ "$DS" = original ]; then
       STATE='off'
     else
       STATE='partial'
@@ -344,10 +388,19 @@ print_check() {
   printf 'MULTIAPP_DAEMON=%s\n' "$DS"
   printf 'MULTIAPP_RUNTIME=%s\n' "$RT"
   printf 'MULTIAPP_SERVER_PATCH_NEEDED=%s\n' "$SERVER_PATCH_NEEDED"
+  printf 'MULTIAPP_USERS=%s\n' "${USERS_LIST:-unknown}"
   printf 'MULTIAPP_MSG=%s\n' "$(printf '%s' "${GATE_MSG:-}" | tr '\n' ' ')"
 }
 
-# ---- 补丁动作 -----------------------------------------------------------------
+# 动作结束统一出口：RESULT + 完整状态键；$2=附加提示（写入 MULTIAPP_MSG）
+print_action_result() {   # $1=ok|fail|busy [$2=msg]
+  printf 'MULTIAPP_RESULT=%s\n' "$1"
+  collect_state
+  [ -n "${2:-}" ] && GATE_MSG=$2
+  print_check
+}
+
+# ---- 补丁字节动作 -------------------------------------------------------------
 apply_server_bytes() {   # $1=文件
   write_bytes "$1" "$SERVER_BODY_OFF" "$SERVER_FWD_BODY" || return 1
   write_bytes "$1" 8 "$SERVER_FWD_HDR" || return 1
@@ -372,12 +425,12 @@ restore_daemon_bytes() {   # $1=文件
   [ "$(hash_file "$1")" = "$DAEMON_ORIG_SHA" ]
 }
 
-# 还原单个文件：原版=已还原；补丁版=反向写字节；其它=用备份整份覆盖。
-restore_file() {   # $1=path $2=orig_sha $3=patch_sha $4=backup 名 $5=server|daemon
+# 还原单个已知文件：原版=已还原；补丁版=反向写字节；未知=按需用备份整份覆盖。
+restore_file() {   # $1=path $2=orig_sha $3=patch_sha $4=backup 名 $5=server|daemon [$6=force]
   _p=$1
   [ -f "$_p" ] || return 1
   _h=$(hash_file "$_p") || return 1
-  [ "$_h" = "$2" ] && return 0          # 已是原版；保留现有 chattr 状态
+  [ "$_h" = "$2" ] && return 0
   chattr_cmd -i "$_p" 2>/dev/null
   if [ "$_h" = "$3" ]; then
     case "$5" in
@@ -388,14 +441,43 @@ restore_file() {   # $1=path $2=orig_sha $3=patch_sha $4=backup 名 $5=server|da
     [ "$(hash_file "$_p")" = "$2" ] && return 0
   fi
   _bp=$(backup_path "$4")
-  if [ -f "$_bp" ] && [ "$(hash_file "$_bp")" = "$2" ]; then
-    cp -f "$_bp" "$_p" 2>/dev/null || return 1
-    [ "$(hash_file "$_p")" = "$2" ] || return 1
-    return 0
+  if [ "${6:-0}" = 1 ] || [ "$_h" = "$3" ]; then
+    if [ -f "$_bp" ] && [ "$(hash_file "$_bp")" = "$2" ]; then
+      cp -f "$_bp" "$_p" 2>/dev/null || return 1
+      [ "$(hash_file "$_p")" = "$2" ] || return 1
+      return 0
+    fi
   fi
   return 1
 }
 
+# 扫描 $SI_BIN 下任意版本文件名里已知的补丁残留（SI 升级/中断后仍能兜住）。
+# 输出：每行 "<path> <server|daemon> <version>"；返回 0=找到，1=无。
+scan_patched_residues() {
+  _found=1
+  for _f in "$SI_BIN"/daemon-v*; do
+    [ -f "$_f" ] || continue
+    _h=$(hash_file "$_f") || continue
+    if [ "$_h" = "$DAEMON_PATCH_SHA" ]; then
+      _v=${_f##*/daemon-v}
+      printf '%s daemon %s\n' "$_f" "$_v"
+      _found=0
+    fi
+  done
+  for _f in "$SI_BIN"/server-v*.dex; do
+    [ -f "$_f" ] || continue
+    _h=$(hash_file "$_f") || continue
+    if [ "$_h" = "$SERVER_PATCH_SHA" ]; then
+      _v=${_f##*/server-v}
+      _v=${_v%.dex}
+      printf '%s server %s\n' "$_f" "$_v"
+      _found=0
+    fi
+  done
+  return "$_found"
+}
+
+# ---- SI 启停 -------------------------------------------------------------------
 stop_si() {
   if [ "$SI_TEST" = 1 ] && [ -n "${SI_MULTIAPP_SKIP_RESTART:-}" ]; then
     return 0
@@ -404,11 +486,25 @@ stop_si() {
   for _p in $(pidof storage_isolation 2>/dev/null); do kill "$_p" 2>/dev/null; done
   _i=0
   while [ "$_i" -lt 10 ]; do
-    if ! pidof storage_isolation_daemon >/dev/null 2>&1; then break; fi
+    _d=$(pidof storage_isolation_daemon 2>/dev/null)
+    _s=$(pidof storage_isolation 2>/dev/null)
+    [ -z "$_d" ] && [ -z "$_s" ] && return 0
     sleep 1
     _i=$((_i + 1))
   done
-  return 0
+  # 10 秒仍未退出：强杀后再等 3 秒，仍不退则报失败（不写“以旧进程改写文件”）
+  for _p in $(pidof storage_isolation_daemon 2>/dev/null); do kill -9 "$_p" 2>/dev/null; done
+  for _p in $(pidof storage_isolation 2>/dev/null); do kill -9 "$_p" 2>/dev/null; done
+  _i=0
+  while [ "$_i" -lt 3 ]; do
+    _d=$(pidof storage_isolation_daemon 2>/dev/null)
+    _s=$(pidof storage_isolation 2>/dev/null)
+    [ -z "$_d" ] && [ -z "$_s" ] && return 0
+    sleep 1
+    _i=$((_i + 1))
+  done
+  log_line 'stop SI failed: daemon/server still running'
+  return 1
 }
 
 start_si() {
@@ -435,28 +531,41 @@ start_si() {
     log_line 'start failed: daemon not running'
     return 1
   fi
-  return 0
-}
-
-restart_si() {
-  stop_si
-  start_si
+  # 校验新 daemon 加载的是当前磁盘文件（避免旧进程/双实例误判成功）
+  _fsha=$(hash_file "$(daemon_path "$SIVER")") || return 1
+  for _p in $(pidof storage_isolation_daemon 2>/dev/null); do
+    _h=$(hash_file "/proc/$_p/exe" 2>/dev/null) || continue
+    if [ "$_h" = "$_fsha" ]; then return 0; fi
+  done
+  log_line 'start failed: daemon exe sha mismatch with disk file'
+  return 1
 }
 
 # ---- 锁 -----------------------------------------------------------------------
 acquire_lock() {
   mkdir -p "$DATA" 2>/dev/null
   if mkdir "$LOCKDIR" 2>/dev/null; then
-    printf '%s\n' "$$" > "$LOCKDIR/pid" 2>/dev/null
+    _bid=''
+    [ -r /proc/sys/kernel/random/boot_id ] && read -r _bid < /proc/sys/kernel/random/boot_id 2>/dev/null
+    printf 'pid=%s\nts=%s\nboot=%s\n' "$$" "$(date +%s 2>/dev/null)" "$_bid" > "$LOCKDIR/info" 2>/dev/null
     return 0
   fi
-  _lp=$(cat "$LOCKDIR/pid" 2>/dev/null)
-  case "$_lp" in
-    ''|*[!0-9]*) rm -rf "$LOCKDIR" 2>/dev/null ;;
-    *) [ -d "/proc/$_lp" ] || rm -rf "$LOCKDIR" 2>/dev/null ;;
+  _lp=$(sed -n 's/^pid=//p' "$LOCKDIR/info" 2>/dev/null | head -1)
+  _lt=$(sed -n 's/^ts=//p' "$LOCKDIR/info" 2>/dev/null | head -1)
+  _lb=$(sed -n 's/^boot=//p' "$LOCKDIR/info" 2>/dev/null | head -1)
+  _bid=''
+  [ -r /proc/sys/kernel/random/boot_id ] && read -r _bid < /proc/sys/kernel/random/boot_id 2>/dev/null
+  _stale=0
+  case "$_lp" in ''|*[!0-9]*) _stale=1 ;; *) [ -d "/proc/$_lp" ] || _stale=1 ;; esac
+  if [ "$_bid" != "$_lb" ]; then _stale=1; fi
+  case "$_lt" in
+    ''|*[!0-9]*) ;;
+    *) _now=$(date +%s 2>/dev/null); [ $((_now - _lt)) -gt 600 ] && _stale=1 ;;
   esac
+  if [ "$_stale" != 1 ]; then return 1; fi
+  rm -rf "$LOCKDIR" 2>/dev/null
   mkdir "$LOCKDIR" 2>/dev/null || return 1
-  printf '%s\n' "$$" > "$LOCKDIR/pid" 2>/dev/null
+  printf 'pid=%s\nts=%s\nboot=%s\n' "$$" "$(date +%s 2>/dev/null)" "$_bid" > "$LOCKDIR/info" 2>/dev/null
   return 0
 }
 
@@ -464,21 +573,105 @@ release_lock() { rm -rf "$LOCKDIR" 2>/dev/null; }
 
 cleanup() { release_lock; }
 
+# ---- 开启 / 关闭 / 清理 --------------------------------------------------------
+# 清理所有已知补丁残留（任意版本文件名）并尽量恢复原版；返回 0=全部还原，1=仍有未知文件
+clean_all_patches() {   # $1=force(0/1) $2=strict_current(0/1)：当前版本文件是否应视作“我们改过”
+  _force=${1:-0}
+  _strict=${2:-0}
+  # 1) 扫 $SI_BIN 下任意版本文件名的已知补丁，反向写回原字节
+  _list=$(scan_patched_residues 2>/dev/null) || _list=''
+  printf '%s\n' "$_list" | while IFS=' ' read -r _p _kind _v; do
+    [ -n "$_p" ] || continue
+    chattr_cmd -i "$_p" 2>/dev/null
+    case "$_kind" in
+      server) restore_server_bytes "$_p" >/dev/null 2>&1 ;;
+      daemon) restore_daemon_bytes "$_p" >/dev/null 2>&1 ;;
+    esac
+  done
+  _rest=$(scan_patched_residues 2>/dev/null) || _rest=''
+  [ -z "$_rest" ] || return 1
+  # 2) 当前版本文件若是未知版本，只有 strict（marker 记录的就是当前版本）时才处理：
+  #    有 --force 且备份有效则整份恢复，否则报错。SI 已升级时当前版本文件是 SI 自己的，不能动。
+  if [ -n "$SIVER" ] && [ "$_strict" = 1 ]; then
+    _sp=$(server_path "$SIVER")
+    _dp=$(daemon_path "$SIVER")
+    while IFS='|' read -r _kind _p _osha _psha _size _bname; do
+      [ -n "$_kind" ] || continue
+      [ -f "$_p" ] || continue
+      _st=$(file_state "$_p" "$_osha" "$_psha" "$_size")
+      [ "$_st" = unknown ] || continue
+      _bp=$(backup_path "$_bname")
+      if [ "$_force" = 1 ] && [ -f "$_bp" ] && [ "$(hash_file "$_bp")" = "$_osha" ]; then
+        chattr_cmd -i "$_p" 2>/dev/null
+        cp -f "$_bp" "$_p" 2>/dev/null
+        _st=$(file_state "$_p" "$_osha" "$_psha" "$_size")
+      fi
+      [ "$_st" = original ] || return 1
+    done <<EOF
+server|$_sp|$SERVER_ORIG_SHA|$SERVER_PATCH_SHA|$SERVER_SIZE|server-v$SIVER.dex
+daemon|$_dp|$DAEMON_ORIG_SHA|$DAEMON_PATCH_SHA|$DAEMON_SIZE|daemon-v$SIVER
+EOF
+  fi
+  return 0
+}
+
+# 关闭多开支持：还原所有已知补丁；无残留时不动 SI。返回 0=关净，1=有未知残留需人工处理
+do_disable() {   # $1=force(0/1) $2=manual(0/1)：用户手动还原/卸载=1，开机自动关闭=0
+  _force=${1:-0}
+  _manual=${2:-0}
+  _strict=0
+  _msi=''
+  if [ -f "$MARKER" ]; then
+    _msi=$(sed -n 's/^si=//p' "$MARKER" 2>/dev/null | head -1)
+  fi
+  if [ -n "$_msi" ]; then
+    [ "$_msi" = "$SIVER" ] && _strict=1
+  else
+    _strict=$_manual
+  fi
+  _dirty=0
+  _res=$(scan_patched_residues 2>/dev/null) || _res=''
+  [ -n "$_res" ] && _dirty=1
+  if [ -n "$SIVER" ]; then
+    _sp=$(server_path "$SIVER")
+    _dp=$(daemon_path "$SIVER")
+    _sst=$(file_state "$_sp" "$SERVER_ORIG_SHA" "$SERVER_PATCH_SHA" "$SERVER_SIZE")
+    _dst=$(file_state "$_dp" "$DAEMON_ORIG_SHA" "$DAEMON_PATCH_SHA" "$DAEMON_SIZE")
+    case "$_sst" in patched) _dirty=1 ;; unknown) [ "$_strict" = 1 ] && _dirty=1 ;; esac
+    case "$_dst" in patched) _dirty=1 ;; unknown) [ "$_strict" = 1 ] && _dirty=1 ;; esac
+    if [ "$_strict" = 1 ] && [ "$_force" = 0 ]; then
+      case "$_sst$_dst" in *unknown*) return 1 ;; esac
+    fi
+  fi
+  if [ "$_dirty" = 0 ]; then remove_marker; return 0; fi
+  if ! stop_si; then
+    log_line 'disable: stop SI failed'
+    return 1
+  fi
+  if ! clean_all_patches "$_force" "$_strict"; then
+    log_line 'disable: unknown files remain, restart SI and keep marker'
+    start_si >/dev/null 2>&1
+    return 1
+  fi
+  remove_marker
+  start_si >/dev/null 2>&1 || log_line 'disable: start SI failed'
+  return 0
+}
+
 # ---- 应用 / 还原 ---------------------------------------------------------------
 do_apply() {
   collect_gates
   if [ "$GATE_OK" = 0 ]; then
-    printf 'MULTIAPP_RESULT=fail\n'
-    printf 'MULTIAPP_MSG=%s\n' "$GATE_MSG"
     log_line "apply refused: $GATE_MSG"
+    print_action_result fail "$GATE_MSG"
     return 1
   fi
   if ! acquire_lock; then
-    printf 'MULTIAPP_RESULT=busy\n'
-    printf 'MULTIAPP_MSG=另一个操作正在进行\n'
+    print_action_result busy '另一个操作正在进行'
     return 2
   fi
-  trap cleanup EXIT HUP INT TERM
+  trap 'cleanup; exit 130' HUP INT TERM
+  trap cleanup EXIT
 
   _need_server=0
   [ "$SERVER_PATCH_NEEDED" = 1 ] && _need_server=1
@@ -487,45 +680,59 @@ do_apply() {
 
   collect_state
   if [ "$STATE" = on ] && [ "$RT" = current ]; then
-    write_marker "$SDK" "$SIVER"
-    printf 'MULTIAPP_RESULT=ok\n'
-    print_check
+    if ! write_marker "$SDK" "$SIVER"; then
+      log_line 'apply: write marker failed'
+      print_action_result fail '写入状态文件失败'
+      return 1
+    fi
+    print_action_result ok
     return 0
   fi
   if [ "$STATE" = on ] && [ "$RT" != current ]; then
     log_line "apply: files patched but runtime $RT, restarting SI"
-    if restart_si; then sleep 2; fi
+    start_si || true
+    sleep 2
     collect_state
-    write_marker "$SDK" "$SIVER"
-    printf 'MULTIAPP_RESULT=ok\n'
-    print_check
-    return 0
+    if [ "$STATE" = on ] && [ "$RT" = current ]; then
+      write_marker "$SDK" "$SIVER" || true
+      print_action_result ok
+      return 0
+    fi
+    print_action_result fail '补丁已就位但 SI 运行时未加载，请重启手机后再试'
+    return 1
   fi
 
   _ss=$(server_state "$SIVER")
   _ds=$(daemon_state "$SIVER")
-  if [ "$_need_server" = 1 ] && [ "$_ss" != original ] && [ "$_ss" != patched ]; then
-    printf 'MULTIAPP_RESULT=fail\nMULTIAPP_MSG=SI 服务端文件不是已知版本\n'
-    log_line "apply refused: server state=$_ss"
+  if [ "$_need_server" = 1 ] && [ "$_ss" = unknown ]; then
+    log_line 'apply refused: server state unknown'
+    print_action_result fail 'SI 服务端文件不是已知版本'
     return 1
   fi
-  if [ "$_ds" != original ] && [ "$_ds" != patched ]; then
-    printf 'MULTIAPP_RESULT=fail\nMULTIAPP_MSG=SI 守护文件不是已知版本\n'
-    log_line "apply refused: daemon state=$_ds"
+  if [ "$_ds" = unknown ]; then
+    log_line 'apply refused: daemon state unknown'
+    print_action_result fail 'SI 守护文件不是已知版本'
     return 1
   fi
 
   # 备份原始文件（仅当当前是原版）
   if [ "$_need_server" = 1 ] && [ "$_ss" = original ]; then
-    backup_file "$_sp" "server-v$SIVER.dex" || {
-      printf 'MULTIAPP_RESULT=fail\nMULTIAPP_MSG=备份 SI 服务端失败\n'; return 1; }
+    if ! backup_file "$_sp" "server-v$SIVER.dex"; then
+      print_action_result fail '备份 SI 服务端失败'
+      return 1
+    fi
   fi
   if [ "$_ds" = original ]; then
-    backup_file "$_dp" "daemon-v$SIVER" || {
-      printf 'MULTIAPP_RESULT=fail\nMULTIAPP_MSG=备份 SI 守护失败\n'; return 1; }
+    if ! backup_file "$_dp" "daemon-v$SIVER"; then
+      print_action_result fail '备份 SI 守护失败'
+      return 1
+    fi
   fi
 
-  stop_si
+  if ! stop_si; then
+    print_action_result fail '停止 SI 失败，未修改任何文件'
+    return 1
+  fi
   _bad=0
   chattr_cmd -i "$_sp" 2>/dev/null
   chattr_cmd -i "$_dp" 2>/dev/null
@@ -542,36 +749,43 @@ do_apply() {
 
   if [ "$_bad" = 1 ]; then
     log_line 'apply failed, rolling back'
+    _rb=1
     if [ "$_need_server" = 1 ]; then
-      restore_file "$_sp" "$SERVER_ORIG_SHA" "$SERVER_PATCH_SHA" "server-v$SIVER.dex" server >/dev/null 2>&1
+      restore_file "$_sp" "$SERVER_ORIG_SHA" "$SERVER_PATCH_SHA" "server-v$SIVER.dex" server 1 >/dev/null 2>&1 || _rb=0
     fi
-    restore_file "$_dp" "$DAEMON_ORIG_SHA" "$DAEMON_PATCH_SHA" "daemon-v$SIVER" daemon >/dev/null 2>&1
-    start_si >/dev/null 2>&1
-    printf 'MULTIAPP_RESULT=fail\nMULTIAPP_MSG=写入补丁失败，已回滚\n'
+    restore_file "$_dp" "$DAEMON_ORIG_SHA" "$DAEMON_PATCH_SHA" "daemon-v$SIVER" daemon 1 >/dev/null 2>&1 || _rb=0
+    start_si >/dev/null 2>&1 || log_line 'apply rollback: start SI failed'
+    if [ "$_rb" = 1 ]; then
+      print_action_result fail '写入补丁失败，已回滚'
+    else
+      print_action_result fail '写入补丁失败且回滚不完整，请查看 multiapp.log 并手动还原'
+    fi
     return 1
   fi
 
   chattr_cmd +i "$_sp" 2>/dev/null
   chattr_cmd +i "$_dp" 2>/dev/null
-  write_marker "$SDK" "$SIVER"
+  if ! write_marker "$SDK" "$SIVER"; then
+    log_line 'apply: write marker failed after patch'
+    print_action_result fail '写入状态文件失败'
+    return 1
+  fi
   log_line "applied sdk=$SDK si=$SIVER server_patch=$_need_server"
 
   if ! start_si; then
     log_line 'apply: restart SI failed'
-    printf 'MULTIAPP_RESULT=fail\nMULTIAPP_MSG=补丁已写入但 SI 重启失败，请重启手机\n'
+    print_action_result fail '补丁已写入但 SI 重启失败，请重启手机'
     return 1
   fi
   sleep 2
   collect_state
-  if [ "$STATE" = on ]; then
-    printf 'MULTIAPP_RESULT=ok\n'
-    print_check
-    log_line "apply ok (state=on runtime=$RT)"
+  if [ "$STATE" = on ] && [ "$RT" = current ]; then
+    print_action_result ok
+    log_line 'apply ok (state=on runtime=current)'
     return 0
   fi
-  printf 'MULTIAPP_RESULT=fail\nMULTIAPP_MSG=补丁被 SI 覆盖或未生效，请重试（或重启手机后自动重试）\n'
-  print_check
   log_line "apply failed after restart: state=$STATE"
+  print_action_result fail '补丁被 SI 覆盖或未生效，请重试（或重启手机后自动重试）'
   return 1
 }
 
@@ -579,81 +793,70 @@ do_restore() {
   _force=0
   [ "${2:-}" = "--force" ] && _force=1
   SIVER=$(read_si_version) || {
-    printf 'MULTIAPP_RESULT=fail\nMULTIAPP_MSG=找不到 SI 版本信息，无法还原\n'; return 1; }
-  _sp=$(server_path "$SIVER")
-  _dp=$(daemon_path "$SIVER")
-  if [ ! -f "$_dp" ]; then
-    printf 'MULTIAPP_RESULT=fail\nMULTIAPP_MSG=找不到 SI 守护文件，无法还原\n'; return 1
-  fi
+    print_action_result fail '找不到 SI 版本信息，无法还原'
+    return 1
+  }
   if ! acquire_lock; then
-    printf 'MULTIAPP_RESULT=busy\nMULTIAPP_MSG=另一个操作正在进行\n'
+    print_action_result busy '另一个操作正在进行'
     return 2
   fi
-  trap cleanup EXIT HUP INT TERM
+  trap 'cleanup; exit 130' HUP INT TERM
+  trap cleanup EXIT
 
-  stop_si
-  _bad=0
-  if [ -f "$_sp" ]; then
-    restore_file "$_sp" "$SERVER_ORIG_SHA" "$SERVER_PATCH_SHA" "server-v$SIVER.dex" server || _bad=1
-  fi
-  restore_file "$_dp" "$DAEMON_ORIG_SHA" "$DAEMON_PATCH_SHA" "daemon-v$SIVER" daemon || _bad=1
-  if [ "$_bad" = 1 ]; then
-    start_si >/dev/null 2>&1
-    printf 'MULTIAPP_RESULT=fail\nMULTIAPP_MSG=还原失败：文件不是已知版本且缺少可用备份\n'
+  collect_gates
+  if ! do_disable "$_force" 1; then
     log_line 'restore failed'
+    print_action_result fail '还原失败：存在未知版本文件且缺少可用备份（可用 restore --force）'
     return 1
   fi
-  remove_marker
   log_line "restored sdk=${SDK:-?} si=$SIVER"
-  if ! start_si; then
-    printf 'MULTIAPP_RESULT=ok\nMULTIAPP_MSG=已还原，但 SI 重启失败，请重启手机\n'
-    return 0
-  fi
-  sleep 2
-  collect_state
-  printf 'MULTIAPP_RESULT=ok\n'
-  print_check
-  log_line 'restore ok'
+  print_action_result ok
   return 0
 }
 
-# ---- 开机/卸载对齐 ------------------------------------------------------------
+# ---- 开机对齐 -----------------------------------------------------------------
 do_ensure() {
-  _mode=''
+  _mode='manual'
   case "${2:-}" in
     --boot) _mode='boot' ;;
-    --uninstall) _mode='uninstall' ;;
-    *) _mode='manual' ;;
   esac
+  if [ "$_mode" = 'boot' ] && [ "$SI_TEST" != 1 ]; then
+    _i=0
+    while [ "$_i" -lt "$BOOT_WAIT_MAX" ]; do
+      _bc=$(getprop sys.boot_completed 2>/dev/null | tr -d ' \r\n')
+      [ "$_bc" = 1 ] && break
+      sleep 2
+      _i=$((_i + 2))
+    done
+  fi
   read_marker
   collect_gates
-  if [ "$MARKER_APPLIED" = 0 ]; then
-    # 没有开关记录：若发现补丁残留（无论门禁是否通过），恢复原版（默认关闭更安全）
-    _sv=$(read_si_version 2>/dev/null) || _sv=''
-    _residual=0
-    if [ -n "$_sv" ]; then
-      SIVER=$_sv
-      SS=$(server_state "$_sv"); DS=$(daemon_state "$_sv")
-      case "$SS" in patched) _residual=1 ;; esac
-      case "$DS" in patched) _residual=1 ;; esac
+  if [ "$MARKER_APPLIED" = 1 ]; then
+    if [ "$GATE_OK" = 0 ]; then
+      log_line "ensure: gates no longer ok ($GATE_MSG), auto-disable"
+      if ! acquire_lock; then return 0; fi
+      trap 'cleanup; exit 130' HUP INT TERM
+      trap cleanup EXIT
+      do_disable 1 0 || log_line 'ensure: auto-disable incomplete'
+      return 0
     fi
-    if [ "$_residual" = 1 ]; then
-      log_line 'ensure: no marker but patched files found, restoring'
-      do_restore restore >/dev/null 2>&1
+    collect_state
+    if [ "$STATE" = on ] && [ "$RT" = current ]; then
+      return 0
     fi
+    log_line "ensure: state=$STATE runtime=$RT, re-applying"
+    do_apply >/dev/null 2>&1
     return 0
   fi
-  if [ "$GATE_OK" = 0 ]; then
-    log_line "ensure: gates no longer ok ($GATE_MSG), auto-disable"
-    do_restore restore >/dev/null 2>&1
-    return 0
+  # 没有开关记录：清理已知补丁残留（含旧版本文件名），默认关闭更安全
+  _res=$(scan_patched_residues 2>/dev/null) || _res=''
+  if [ -n "$_res" ]; then
+    log_line 'ensure: no marker but patched residue found, restoring'
+    if ! acquire_lock; then return 0; fi
+    trap 'cleanup; exit 130' HUP INT TERM
+    trap cleanup EXIT
+    do_disable 1 0 || log_line 'ensure: residue restore incomplete'
   fi
-  collect_state
-  if [ "$STATE" = on ] && [ "$RT" = current ]; then
-    return 0
-  fi
-  log_line "ensure: state=$STATE runtime=$RT, re-applying"
-  do_apply >/dev/null 2>&1
   return 0
 }
 
@@ -667,8 +870,8 @@ case "$CMD" in
     ;;
   status)
     collect_state
-    printf '多开支持：%s（SDK %s / SI %s / server %s / daemon %s / runtime %s）\n' \
-      "$STATE" "${SDK:-?}" "${SIVER:-?}" "$SS" "$DS" "$RT"
+    printf '多开支持：%s（SDK %s / SI %s / server %s / daemon %s / runtime %s / users %s）\n' \
+      "$STATE" "${SDK:-?}" "${SIVER:-?}" "$SS" "$DS" "$RT" "${USERS_LIST:-unknown}"
     [ -n "${GATE_MSG:-}" ] && printf '提示：%s\n' "$GATE_MSG"
     exit 0
     ;;
@@ -680,12 +883,30 @@ case "$CMD" in
     do_restore "$@"
     exit $?
     ;;
+  disable)
+    _df=0
+    [ "${2:-}" = "--force" ] && _df=1
+    SIVER=$(read_si_version) || SIVER=''
+    if ! acquire_lock; then
+      printf 'MULTIAPP_RESULT=busy\n'
+      exit 2
+    fi
+    trap 'cleanup; exit 130' HUP INT TERM
+    trap cleanup EXIT
+    collect_gates
+    if do_disable "$_df" 1; then
+      print_action_result ok
+    else
+      print_action_result fail '存在未知版本文件，需人工处理（见 multiapp-backup）'
+    fi
+    exit 0
+    ;;
   ensure)
     do_ensure "$@"
     exit 0
     ;;
   *)
-    echo "用法：sh si-multiapp.sh check|status|apply|restore [--force]|ensure [--boot|--uninstall]" >&2
+    echo "用法：sh si-multiapp.sh check|status|apply|restore [--force]|disable [--force]|ensure [--boot]" >&2
     exit 2
     ;;
 esac

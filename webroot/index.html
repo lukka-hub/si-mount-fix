@@ -2440,6 +2440,12 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
   };
   /* 状态读取代次：动作开始时 ++，用于丢弃动作前发出的 check 回包（与 companion 同理） */
   var multiAppSeq = 0;
+  /* U4：只有白名单内的状态允许切换开关；unsupported/unknown/脚本缺失一律禁用 */
+  var MULTIAPP_TOGGLE_STATES = { off: 1, on: 1, partial: 1 };
+
+  function multiAppCanToggleState(st) {
+    return MULTIAPP_TOGGLE_STATES[String(st || '')] === 1;
+  }
 
   function multiAppChecked(s) {
     if (!s) { return false; }
@@ -2516,6 +2522,11 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       if (/^[0-9]+$/.test(String(s.MULTIAPP_SDK || ''))) {
         kv.push(soRow('系统 SDK', esc(String(s.MULTIAPP_SDK))));
       }
+      if (s.MULTIAPP_USERS) {
+        /* unknown 表示读不到用户列表，脚本按“放宽”处理；显示时说明清楚 */
+        kv.push(soRow('用户检测', String(s.MULTIAPP_USERS) === 'unknown'
+          ? '读不到（已放宽）' : esc(String(s.MULTIAPP_USERS))));
+      }
     } else {
       kv.push(soRow('状态', '点「重新检查」读取'));
     }
@@ -2525,12 +2536,17 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       kvEl.setAttribute('aria-busy', busy ? 'true' : 'false');
     }
 
-    /* 失败/不可用原因：脚本给的 MULTIAPP_MSG 原样展示（换行压平） */
+    /* 失败/不可用原因：脚本给的 MULTIAPP_MSG 原样展示；partial 已开启时补一句对齐提示 */
     var msg = s ? String(s.MULTIAPP_MSG || '') : '';
+    var hintText = msg;
+    if (s && st === 'partial' && String(s.MULTIAPP_APPLIED || '') === '1' &&
+        hintText.indexOf('关闭后再开启') < 0) {
+      hintText = (hintText ? hintText + ' ' : '') + '关闭后再开启会重新对齐（会重启 SI）。';
+    }
     var hint = $('multiAppHint');
     if (hint) {
-      if (msg) {
-        hint.textContent = msg;
+      if (hintText) {
+        hint.textContent = hintText;
         hint.hidden = false;
       } else {
         hint.hidden = true;
@@ -2539,8 +2555,7 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     }
 
     var canUse = !!BR.ok && !state.multiAppPending && !state.multiAppBusy &&
-      !state.multiAppConfirm && !!s && !err &&
-      st !== 'unsupported' && st !== 'unknown';
+      !state.multiAppConfirm && !!s && !err && multiAppCanToggleState(st);
     var sw = $('multiAppSwitch');
     if (sw) {
       sw.checked = multiAppChecked(s);
@@ -2642,7 +2657,7 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     var s = state.multiApp;
     var st = s ? String(s.MULTIAPP_STATE || '') : '';
     if (!BR.ok || !s || state.multiAppPending || state.multiAppError ||
-        st === 'unsupported' || st === 'unknown') {
+        !multiAppCanToggleState(st)) {
       return;                  /* 开关本应禁用，这里兜底不动作 */
     }
     var action = multiAppChecked(s) ? 'restore' : 'apply';
@@ -2652,8 +2667,8 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       state.multiAppConfirmTimer = null;
       if (state.multiAppConfirm === action) {
         state.multiAppConfirm = null;
-        renderMultiApp();
-        toast('已取消（超时未确认）');
+        /* U1：超时自动取消后同步清掉结果区的「等待确认」，与手动取消一致 */
+        multiAppConfirmCancelUi('已取消（超时未确认）');
       }
     }, MULTIAPP_CONFIRM_TTL);
     renderMultiApp();
@@ -2666,13 +2681,18 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       '');
   }
 
-  function cancelMultiAppConfirm() {
-    if (!state.multiAppConfirm) { return; }
-    clearMultiAppConfirm();
-    showMultiAppResult('', '', null);
+  function multiAppConfirmCancelUi(toastMsg) {
+    showMultiAppResult('', '', null);   /* U1：确认被取消/超时后不留“等待确认”文案 */
     renderMultiApp();
     var sw = $('multiAppSwitch');
     if (sw) { try { sw.focus(); } catch (e) { /* 焦点失败忽略 */ } }
+    if (toastMsg) { toast(toastMsg); }
+  }
+
+  function cancelMultiAppConfirm() {
+    if (!state.multiAppConfirm) { return; }
+    clearMultiAppConfirm();
+    multiAppConfirmCancelUi('');
   }
 
   function confirmMultiAppToggle() {
@@ -2680,6 +2700,33 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     if (!action) { return; }
     clearMultiAppConfirm();
     runMultiAppAction(action);
+  }
+
+  /* U3：动作 RESULT=ok 之后，以复核后的真实 STATE/RUNTIME 决定成功框语气 */
+  function multiAppActionVerdict(action, msg) {
+    var s = state.multiApp;
+    var st = s ? String(s.MULTIAPP_STATE || '') : '';
+    var rt = s ? String(s.MULTIAPP_RUNTIME || '') : '';
+    var want = action === 'restore' ? 'off' : 'on';
+    var healthy = !!s && st === want && rt === 'current';
+    if (healthy) {
+      showMultiAppResult(action === 'restore' ? '已关闭多开支持' : '已开启多开支持',
+        msg || (action === 'restore'
+          ? 'SI 已还原为原版并重启。'
+          : '补丁已写入并重启 SI，可用分身应用验证隔离效果。'), 'good');
+      return;
+    }
+    var detail = [];
+    if (s) {
+      detail.push('状态：' + (MULTIAPP_STATE_LABEL[st] || st || '未知'));
+      if (rt) { detail.push('运行时：' + (MULTIAPP_RUNTIME_LABEL[rt] || rt)); }
+    } else if (state.multiAppError) {
+      detail.push('状态读取失败：' + state.multiAppError);
+    }
+    showMultiAppResult('已执行，但状态仍需确认',
+      (msg ? msg + '\n' : '') +
+      (detail.length ? detail.join('；') : '复核未取得可用状态') +
+      '。可点「重新检查」复核，必要时再执行一次。', 'warn');
   }
 
   function runMultiAppAction(action) {
@@ -2690,7 +2737,7 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
     if (state.multiAppBusy) { return; }
     var s = state.multiApp;
     var st = s ? String(s.MULTIAPP_STATE || '') : '';
-    if (!s || st === 'unsupported' || st === 'unknown') {
+    if (!s || !multiAppCanToggleState(st)) {
       showMultiAppResult('无法执行',
         (s && s.MULTIAPP_MSG) || '当前状态不支持该操作，请先点「重新检查」。', 'warn');
       return;
@@ -2718,30 +2765,37 @@ details[open] .chev{transform:rotate(225deg) translateY(-1px)}
       state.multiAppQueued = false;
       var kv = parseKvText(res && res.out);
       var msg = String(kv.MULTIAPP_MSG || '');
+      var result = String(kv.MULTIAPP_RESULT || '');
+      /* 新契约：动作无论成败都带完整状态键；先按输出同步状态，再做文案判定 */
+      if (kv.MULTIAPP_STATE) {
+        state.multiApp = kv;
+        state.multiAppError = '';
+        renderMultiApp();
+      }
       if (res && res.timedOut && res.rc === null) {
         showMultiAppResult('结果未知', '执行超时；请点「重新检查」确认状态后再操作。', 'warn');
-      } else if (res && res.spawnError) {
-        showMultiAppResult('启动失败', res.spawnError, 'bad');
-      } else if (kv.MULTIAPP_RESULT === 'busy') {
-        showMultiAppResult('请稍候', msg || '另一个操作正在进行，请稍后再试。', 'warn');
-      } else if (res && res.rc !== 0) {
-        showMultiAppResult(verb + '失败',
-          (msg || '退出码 ' + res.rc) + '；模块会尽力回滚，请点「重新检查」确认当前状态。',
-          'bad');
-      } else if (kv.MULTIAPP_RESULT === 'ok') {
-        showMultiAppResult(action === 'restore' ? '已关闭多开支持' : '已开启多开支持',
-          msg || (action === 'restore'
-            ? 'SI 已还原为原版并重启。'
-            : '补丁已写入并重启 SI，可用分身应用验证隔离效果。'), 'good');
-        /* 动作输出里已带最新状态（脚本 ok 后会追加 check 键值），先乐观生效再复核 */
-        if (kv.MULTIAPP_STATE) {
-          state.multiApp = kv;
-          state.multiAppError = '';
-          renderMultiApp();
-        }
-      } else {
-        showMultiAppResult('结果未知', msg || '没有拿到明确结果；请点「重新检查」确认当前状态。', 'warn');
+        return checkMultiApp();
       }
+      if (res && res.spawnError) {
+        showMultiAppResult('启动失败', res.spawnError, 'bad');
+        return checkMultiApp();
+      }
+      if (result === 'busy') {
+        showMultiAppResult('请稍候', msg || '另一个操作正在进行，请稍后再试。', 'warn');
+        return checkMultiApp();
+      }
+      if (result === 'fail' || (res && res.rc !== 0)) {
+        /* U6：失败时脚本 MSG 原样保留（不拼接覆盖），状态区已按完整状态键渲染 */
+        showMultiAppResult(verb + '失败', msg || ('退出码 ' + res.rc), 'bad');
+        return checkMultiApp();
+      }
+      if (result === 'ok') {
+        /* U3：等复核回包后再按真实 STATE/RUNTIME 决定语气，不盲信 RESULT=ok */
+        return checkMultiApp().then(function () {
+          multiAppActionVerdict(action, msg);
+        });
+      }
+      showMultiAppResult('结果未知', msg || '没有拿到明确结果；请点「重新检查」确认当前状态。', 'warn');
       return checkMultiApp();
     }, function (err) {
       state.multiAppBusy = false;

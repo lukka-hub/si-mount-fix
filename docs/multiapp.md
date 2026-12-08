@@ -49,7 +49,7 @@
     把“多参 getUsers 分支”的门槛值改掉，使服务端走单参 `getUsers`；
   - **dex 头部同步**：偏移 8 起共 24 字节 = `checksum`（4 字节）+ `signature`（20 字节），
     按补丁后的内容重算写入，保持 dex 文件自洽（文件长度不变）。
-- 生效范围：仅 SDK 37 需要；SDK 35/36 不打该文件（`MULTIAPP_SERVER=n/a`）。
+- 生效范围：仅 SDK 37 写这个补丁；SDK 35/36 保留原文件（`MULTIAPP_SERVER=n/a`，门禁仍要求它是已知版本，见第 5 节）。
 - 还原：内容字节与头部 24 字节写回原值，回读 sha256 必须等于原版哈希。
 
 ## 4. 补丁二：daemon（隔离层）
@@ -79,51 +79,67 @@
 ## 5. 门禁
 
 `apply` 执行前逐项检查；任一项不满足即**拒绝开启，不修改任何文件**。开机 `ensure` 遇到门禁
-不再满足时会自动关闭并还原（见第 6 节）。
+不再满足时会自动关闭并尽量还原（见第 6 节）。
 
 | 门禁 | 条件 | 不满足时 |
 |---|---|---|
 | 系统 | Android 15/16/17（SDK 35/36/37） | `MULTIAPP_STATE=unsupported`，开关不可用 |
 | 增强模块 | `zygisk-storage-isolation/module.prop` 的 `version`/`versionCode` 等于本模块适配值（**v29.0.1 / 89**） | 拒绝开启，不改文件 |
-| SI 文件 | `/data/adb/storage-isolation/.server_version` 存在；daemon 文件存在且大小 + sha256 命中“原版或补丁版”；SDK 37 时 server 文件同样校验（SDK 35/36 只要求存在） | 拒绝开启；未知版本不会被备份或写入 |
-| 用户组合 | 用户列表中只有 0（机主）与 999（分身） | 拒绝开启；工作资料/多用户不支持 |
+| SI 版本 | `/data/adb/storage-isolation/.server_version` 存在且为已适配版本 **355** | 拒绝开启；`unsupported`；开机 `ensure` 自动关闭并尽量还原 |
+| SI 文件 | 服务端/守护文件存在，且大小 + sha256 命中“原版或补丁版”；SDK 37 才会写服务端补丁（SDK 35/36 只校验内容、不写） | 拒绝开启；未知版本不会被备份或写入 |
+| 用户组合 | 用户列表只有 0（机主）与 999（分身） | 拒绝开启；开机 `ensure` 自动关闭并还原 |
 
-- 读不到用户列表时不做额外拦截（交给其它门禁）；不猜用户组合。
-- 开启后 `check` 会同时报告补丁与运行态；文件被 SI 覆盖时状态为 `partial`，开机 `ensure`
-  或面板「重新检查」会重新对齐。
+- 用户列表读取顺序：优先 `pm list users`（解析 `UserInfo{<id>:`），文本 XML
+  （`userlist.xml`）兜底，再尝试 `cmd user list`。较新系统的 `userlist.xml` 是二进制 ABX
+  格式，不能当文本解析。
+- 两路都读不到时 fail-open（不在这一步拦截），但 `check` 会输出 `MULTIAPP_USERS=unknown`，
+  让门禁是否真的生效可观测；不猜用户组合。
+- 开启后 `check` 会同时报告补丁与运行态；文件被 SI 覆盖时状态为 `partial`，重新开启开关或
+  开机 `ensure` 会重新对齐。面板「重新检查」只刷新状态，**不会**重新打补丁。
 
-## 6. 状态、开机自动对齐与自动关闭
+## 6. 状态、输出契约与开机自动对齐
 
-- **命令行入口**：`sh scripts/si-multiapp.sh check|apply|restore|ensure`
-  （`status` 输出给人看的一行状态）。
+- **命令行入口**：`sh scripts/si-multiapp.sh check|status|apply|restore [--force]|disable [--force]|ensure [--boot]`。
 - **状态标记**：`/data/adb/si-mount-fix/multiapp.state`（开启成功才写，含 sdk/si/时间戳）。
-- **只读状态**：`sh scripts/si-multiapp.sh check` 输出 `KEY=VALUE`：
-  `MULTIAPP_STATE`（off/on/partial/unsupported/unknown）、`MULTIAPP_APPLIED`、
-  `MULTIAPP_SDK`、`MULTIAPP_SI_VERSION`、`MULTIAPP_SERVER`、`MULTIAPP_DAEMON`、
-  `MULTIAPP_RUNTIME`（current/stale/down/unknown）、`MULTIAPP_SERVER_PATCH_NEEDED`、
-  `MULTIAPP_MSG`。
+- **输出契约**：`check` 恒退出 0，输出 10 个 `KEY=VALUE`：
+  `MULTIAPP_STATE`（off/on/partial/unsupported）、`MULTIAPP_APPLIED`、`MULTIAPP_SDK`、
+  `MULTIAPP_SI_VERSION`、`MULTIAPP_SERVER`、`MULTIAPP_DAEMON`、`MULTIAPP_RUNTIME`
+  （current/stale/down/unknown）、`MULTIAPP_SERVER_PATCH_NEEDED`、`MULTIAPP_USERS`
+  （如 `0,999`；`unknown` 表示读不到用户列表）、`MULTIAPP_MSG`。
+  `apply`/`restore`/`disable` 动作结束统一先输出 `MULTIAPP_RESULT=ok|fail|busy`，再输出上述
+  完整状态键（失败路径同样输出完整键；`disable` 被锁时只回报 `MULTIAPP_RESULT=busy`）。
+  退出码：0 成功 / 1 失败 / 2 被锁或用法错误。
+  `MULTIAPP_STATE` 不再产出 `unknown`；面板在脚本缺失/旧模块时才会用 `unknown` 作为降级显示，
+  期间开关禁用。
 - **运行态**：按 `/proc/<daemon pid>/exe` 的 sha256 判断当前运行的 SI 守护是否已是补丁版
-  （`current` / `stale` / `down`）。
-- **开机自动对齐**：`service.sh` 开机后台执行 `ensure --boot`，只写
-  `/data/adb/si-mount-fix/multiapp.log`，不阻塞开机：
+  （`current` / `stale` / `down`，无法判断时为 `unknown`）。
+- **开机自动对齐**：`service.sh` 开机后台执行 `ensure --boot`，先等 `sys.boot_completed`
+  （最多约 120 秒）再动作，只写 `/data/adb/si-mount-fix/multiapp.log`，不阻塞开机：
   1. 没有开关记录但发现补丁残留 → 还原（默认关闭更安全）；
-  2. 有记录但门禁不再满足（SI 升级后文件指纹变化、出现工作资料/其它用户等）→ 自动关闭并还原；
+  2. 有记录但门禁不再满足（SI 升级到未适配版本、出现工作资料/其它用户等）→ 自动关闭：
+     按 sha 扫描 `SI_BIN` 下任意版本文件名的已知补丁并反向还原，删除开关记录；还原不完整时
+     保留记录与备份并在日志提示；
   3. 有记录且文件被 SI 覆盖（`partial`）或运行中的 SI 仍是旧文件（`stale`）→ 重新打补丁并重启 SI；
   4. 已是 `on` + `current` → 不做任何事（幂等）。
-- **卸载**：`uninstall.sh` 在删除数据前若检测到开关曾开启，会先 `restore --force` 还原 SI 文件。
+- **关闭 / 卸载**：`disable [--force]` 走还原流程但不要求门禁通过，供卸载使用；
+  `uninstall.sh` 先用 `check` 判断是否存在补丁或开关记录，再执行 `disable --force`；
+  失败时保留 `multiapp-backup` 并打印恢复命令，不删除备份。
 
 ## 7. 备份与还原
 
-- **备份目录**：`/data/adb/si-mount-fix/multiapp-backup/`，文件为
+- **备份目录**：`/data/adb/si-mount-fix/multiapp-backup/`（目录 700、文件 600），文件为
   `server-v<版本>.dex.orig` / `daemon-v<版本>.orig`；只在当前是原版时备份，写入后校验 sha256，
   已有同内容备份不重复写。
-- **还原顺序**：当前文件已是原版 → 跳过；是补丁版 → 按补丁字节反向写回；哈希未知 → 用备份
-  整份覆盖。还原后回读 sha256 必须等于原版，否则报错并保留现状。
+- **还原顺序**：当前文件已是原版 → 跳过；是补丁版 → 按补丁字节反向写回；还原后回读 sha256
+  必须等于原版。
+- **未知版本（`restore --force`）**：当前文件大小/哈希不是已知原版或补丁版时，普通 `restore`
+  拒绝；只有 `restore --force` 才用备份整份覆盖（备份必须与已知原版哈希一致）。`disable --force`
+  用于卸载场景，同样可以走备份恢复未知文件。
 - **不可变位**：打补丁后对两个文件 `chattr +i`，避免 SI 启动流程重写；还原前先 `chattr -i`。
   `chattr` 不可用时补丁仍会写入（best-effort），但可能被 SI 启动流程覆盖，开机 `ensure` 会重新对齐。
 - **SI 重启**：先结束 `storage_isolation_daemon` / `storage_isolation`，再从
-  `zygisk-storage-isolation` 模块目录用 `ZYGISK_ENABLED=true ./starter` 拉起并等待守护就绪；
-  失败时保留状态并提示重启手机。
+  `zygisk-storage-isolation` 模块目录用 `ZYGISK_ENABLED=true ./starter` 拉起并等待守护就绪，
+  并校验运行中守护的 exe 哈希等于磁盘文件；失败时保留状态并提示重启手机。
 
 ## 8. 已验证证据
 
@@ -139,14 +155,31 @@
 
 脚本层面另有字节级约束：每次打补丁/还原后都回读 sha256，必须精确命中补丁版/原版哈希才继续，
 不匹配会立即回滚或报错；门禁不满足时 `apply` 直接拒绝、不写文件。宿主机单测
-`tools/multiapp.test.sh` 覆盖门禁拒绝、备份/补丁/还原（还原后 sha256 回原版、`check` 回 `off`）、
-`ensure` 四态与幂等（当前实现下 PASS）。
+`tools/multiapp.test.sh` 覆盖门禁拒绝、备份/补丁/还原与 `ensure` 四态。
+
+### R1 修复后的真机复核（重启后，只读）
+
+v2.2.4 安装并重启后，在测试设备（Android 17 / SDK 37）上做了只读复核；R1 后端修复只涉及
+脚本门禁/还原路径，未改动 SI 补丁字节：
+
+- 模块 `module.prop` 为 v2.2.4 / versionCode 2240；`si-multiapp.sh check` 输出
+  `STATE=on / APPLIED=1 / SDK=37 / SI=355 / SERVER=patched / DAEMON=patched /
+  RUNTIME=current`，退出码 0；运行中的 `storage_isolation_daemon` 的 `/proc/<pid>/exe`
+  sha256 与 daemon 补丁版一致。
+- 启动分身实例后，其 `/storage/emulated/0` 的 mountinfo root 指向
+  `/999/Android/data/<包>/sdcard`（源仍是分身自己的存储），不再是机主真实存储；机主（user 0）
+  实例的挂载几何与隔离行为保持不变。
+- SI 启动日志（`StorageRedirectNative` / `storage_isolation` 相关）未发现 fatal；本次复核为
+  只读，未在复核中再次执行 apply/restore。
 
 ## 9. 局限
 
-- **实验性**：只适配当前 SI 文件版本与分身用户号 999；SI、系统或增强模块任一升级导致文件/接口
-  变化后，功能会拒绝或自动关闭，需等本模块跟进适配。
+- **实验性**：只适配 SI 版本 355 与分身用户号 999；SI、系统或增强模块任一升级导致文件/接口
+  变化后，功能会拒绝开启（`unsupported`）并在开机 `ensure` 时自动关闭、尽量还原，需等本模块
+  跟进适配。
 - 未覆盖工作资料/多用户；检测到其它用户会拒绝开启，并在开机 `ensure` 时自动关闭。
+- 用户门禁读不到用户列表时 fail-open（不拦截），`check` 的 `MULTIAPP_USERS=unknown` 可观测；
+  若需要严格拦截，请先确认设备上能读到用户列表。
 - 不同 ROM 的多开实现（用户号、目录布局、多实例/多分身）未逐一验证；本功能只做“列表 + 挂载
   目标用户号映射”两处最小改动，不改变 SI 的其它隔离语义。
 - 开启/关闭会重启 SI，期间隔离短暂中断；建议不在重要操作时切换。

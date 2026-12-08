@@ -59,11 +59,32 @@ if [ "$SI_TEST" != 1 ]; then
   done
 fi
 
-# 多开支持（实验性）若处于开启状态，先还原 SI 核心文件并重启 SI，避免卸载后
-# 留下不可变且被改写的 SI 文件（之后再装 SI 会失败）。失败不阻断卸载。
+# 多开支持（实验性）：卸载前尽量把 SI 核心文件还原，避免留下被改写且不可变的文件。
+# 不只看 marker：apply 在写 marker 前被中断、或 SI 版本变化时也要兜住。
+# restore 失败不阻断卸载，但保留 multiapp-backup 并打印人工恢复提示。
 MULTIAPP_SCRIPT=$MOD/scripts/si-multiapp.sh
-if [ -f "$MULTIAPP_SCRIPT" ] && [ -f "$DATA/multiapp.state" ]; then
-  SI_DATA="$DATA" sh "$MULTIAPP_SCRIPT" restore --force >/dev/null 2>&1 || true
+MULTIAPP_KEEP=0
+if [ -f "$MULTIAPP_SCRIPT" ]; then
+  _mstate=$(SI_DATA="$DATA" sh "$MULTIAPP_SCRIPT" check 2>/dev/null)
+  _mdirty=0
+  case "$_mstate" in
+    MULTIAPP_APPLIED=1*) _mdirty=1 ;;
+  esac
+  case "$_mstate" in
+    *MULTIAPP_SERVER=patched*|*MULTIAPP_SERVER=unknown*) _mdirty=1 ;;
+  esac
+  case "$_mstate" in
+    *MULTIAPP_DAEMON=patched*|*MULTIAPP_DAEMON=unknown*) _mdirty=1 ;;
+  esac
+  if [ "$_mdirty" = 1 ]; then
+    SI_DATA="$DATA" sh "$MULTIAPP_SCRIPT" disable --force >/dev/null 2>&1 || _mrestore=1
+    _mstate2=$(SI_DATA="$DATA" sh "$MULTIAPP_SCRIPT" check 2>/dev/null)
+    case "$_mstate2" in
+      *MULTIAPP_STATE=off*) ;;
+      *) MULTIAPP_KEEP=1 ;;
+    esac
+    [ "${_mrestore:-0}" = 1 ] && MULTIAPP_KEEP=1
+  fi
 fi
 
 # 卸载不自动恢复 main.dex：只要 patch-backup 里存在 main.dex.* 备份，就只保留该目录，
@@ -83,16 +104,24 @@ for _b in "$DATA/patch-backup/main.dex".*; do
   break
 done
 
-if [ "$PATCH_KEEP_BACKUP" = 1 ]; then
-  # 只保留 patch-backup，其余运行期数据/配置/锁/日志照旧删除。
+if [ "$PATCH_KEEP_BACKUP" = 1 ] || [ "$MULTIAPP_KEEP" = 1 ]; then
+  # 保留 patch-backup / multiapp-backup，其余运行期数据/配置/锁/日志照旧删除。
   for _e in "$DATA"/* "$DATA"/.[!.]* "$DATA"/..?*; do
     [ -e "$_e" ] || continue
     [ "$_e" = "$DATA/patch-backup" ] && continue
+    [ "$_e" = "$DATA/multiapp-backup" ] && continue
     rm -rf "$_e" 2>/dev/null
   done
-  printf '补丁备份保留在 %s/patch-backup\n' "$DATA"
-  printf '当前 main.dex：%s\n' "$PATCH_DEX"
-  printf '未自动恢复原版；备份保留在 patch-backup，可手动恢复。\n'
+  if [ "$PATCH_KEEP_BACKUP" = 1 ]; then
+    printf '补丁备份保留在 %s/patch-backup\n' "$DATA"
+    printf '当前 main.dex：%s\n' "$PATCH_DEX"
+    printf '未自动恢复原版；备份保留在 patch-backup，可手动恢复。\n'
+  fi
+  if [ "$MULTIAPP_KEEP" = 1 ]; then
+    printf '多开支持的原版文件备份保留在 %s/multiapp-backup\n' "$DATA"
+    printf 'SI 核心文件可能仍是改写版本；可重新安装本模块后执行：\n'
+    printf '  sh scripts/si-multiapp.sh restore --force\n'
+  fi
 else
   rm -rf "$DATA"
 fi

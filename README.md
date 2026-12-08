@@ -369,27 +369,41 @@ Zygisk Next（约 1.3.x）且确实遇到 companion 高 CPU 时才建议尝试�
 
 - 系统为 Android 15/16/17（SDK 35/36/37）；
 - 增强模块为 **v29.0.1（versionCode 89）**；
-- SI 服务端与守护文件为当前适配版本（文件大小与 sha256 精确匹配，见
-  [multiapp.md](docs/multiapp.md)）；
-- 设备上除机主（0）与分身用户（999）外没有其它用户；工作资料/多用户不支持。
+- 只认已适配的 SI 版本（当前 355）：SI 服务端与守护文件大小、sha256 必须精确匹配，见
+  [multiapp.md](docs/multiapp.md)；
+- 用户门禁优先用 `pm list users` 读取，文本 XML 与 `cmd user list` 兜底（较新系统的
+  `userlist.xml` 是二进制格式，不能当文本解析）；设备上除机主（0）与分身用户（999）外有
+  其它用户即拒绝。读不到用户列表时 fail-open，但 `MULTIAPP_USERS=unknown` 可观测，不会
+  悄悄当作“已检查”。
+
+SI 升级或核心文件变为未知版本时，状态显示「当前环境不支持」，开机 `ensure` 会自动关闭并尽量
+反向还原旧版本补丁文件。
 
 **范围**：只写 `/data/adb/storage-isolation/bin/server-v<版本>.dex` 与 `daemon-v<版本>`；
 不改 SI 配置、不改 `main.dex`、不联网。开关默认关闭，不开启时行为与旧版一致；开启/关闭会重启
 SI，隔离短暂中断，期间建议避免重要操作。面板状态为「默认关闭 / 已开启 / 需对齐 / 当前环境不支持」，
 切换需二次确认。
 
-**备份与还原**：首次开启前把原文件备份到 `/data/adb/si-mount-fix/multiapp-backup/`（600）并校验
-sha256；关闭时按补丁版反向写回，文件被其它改动覆盖时用备份整份恢复（`restore --force`）。
-打补丁后置 `chattr +i`，避免 SI 启动流程重写；还原前会先解除。
+**备份与还原**：首次开启前把原文件备份到 `/data/adb/si-mount-fix/multiapp-backup/`（目录 700、
+文件 600）并校验 sha256；关闭时按补丁版反向写回。当前文件被改成未知版本时，普通 `restore`
+会拒绝，只有 `restore --force` 才会用备份整份恢复。打补丁后置 `chattr +i`，避免 SI 启动流程
+重写；还原前会先解除。
 
-**开机自动对齐**：`service.sh` 开机后在后台执行 `ensure --boot`：文件被 SI 覆盖、或运行中的 SI
-仍是旧文件时自动重新对齐；若门禁不再满足（例如 SI 升级后文件指纹变化、出现工作资料等），
-会**自动关闭并还原**，不阻塞开机。
+**开机自动对齐**：`service.sh` 开机后在后台执行 `ensure --boot`，先等系统开机完成
+（`sys.boot_completed`，最多约 120 秒）；文件被 SI 覆盖、或运行中的 SI 仍是旧文件时自动重新
+对齐；若门禁不再满足（例如 SI 升级到未适配版本、出现工作资料等），会**自动关闭并尽量还原**
+旧版本补丁文件，不阻塞开机；还原不完整时保留开关记录与 `multiapp-backup`，并在
+`multiapp.log` 提示。面板「重新检查」只刷新状态，不会重新打补丁——要重新对齐请重新开启开关，
+或等下一次开机 `ensure`。
 
-**卸载**：`uninstall.sh` 检测到功能开启时会先还原 SI 文件再删除模块；仍建议卸载前先在面板里关闭。
+**卸载**：`uninstall.sh` 先用 `check` 判断是否存在补丁或开关记录，再执行 `disable --force` 尽量
+还原 SI 文件；失败时保留 `multiapp-backup` 并打印恢复命令，不删除备份。仍建议卸载前先在面板里
+关闭功能。
 
-**命令行**（root）：`sh scripts/si-multiapp.sh check|apply|restore|ensure`（`check` 输出
-`KEY=VALUE`；`restore --force` 在文件未知但备份有效时整份恢复）。
+**命令行**（root）：`sh scripts/si-multiapp.sh check|apply|restore [--force]|disable [--force]|ensure`
+（`check` 输出 10 个 `KEY=VALUE`，含 `MULTIAPP_USERS`；`apply`/`restore`/`disable` 会先输出
+`MULTIAPP_RESULT` 再输出完整状态键（失败路径同样完整；被锁时只回报 `busy`）。`disable` 供
+卸载使用，还原不要求门禁通过；`restore --force` 才用备份整份恢复未知版本文件）。
 
 - **实验性边界**：只覆盖已适配的 SI 文件版本与分身场景；SI 升级后文件指纹变化，功能会拒绝或
   自动关闭，需等本模块跟进适配。只适配分身用户为 999 的多开实现；其它用户号、工作资料/多用户、
