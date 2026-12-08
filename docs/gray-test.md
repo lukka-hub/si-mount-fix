@@ -54,7 +54,7 @@ su -c 'sh .../gray-test.sh --watch 120 --full --no-confirm'
 
    期望输出 10 个 `KEY=VALUE`：未开启时 `MULTIAPP_STATE=off`；`MULTIAPP_USERS` 含 `0,999`；`MULTIAPP_STATE=unsupported` 表示当前环境不满足（不修改文件，属预期，可跳过本项）。
 
-2. **开启（可选）**：打开模块 WebUI → 右上角「实验性功能」→「为多开/分身应用提供隔离支持」→ 开启并二次确认；或
+2. **开启（可选）**：打开模块 WebUI → 右上角「实验性功能」→ 点开「为多开/分身应用提供隔离支持」条目（默认收起）→ 开启并二次确认；或
 
    ```sh
    su -c 'sh /data/adb/modules/si-mount-fix/scripts/si-multiapp.sh apply'
