@@ -68,7 +68,7 @@ if [ -f "$MULTIAPP_SCRIPT" ]; then
   _mstate=$(SI_DATA="$DATA" sh "$MULTIAPP_SCRIPT" check 2>/dev/null)
   _mdirty=0
   case "$_mstate" in
-    MULTIAPP_APPLIED=1*) _mdirty=1 ;;
+    *MULTIAPP_APPLIED=1*) _mdirty=1 ;;
   esac
   case "$_mstate" in
     *MULTIAPP_SERVER=patched*|*MULTIAPP_SERVER=unknown*) _mdirty=1 ;;

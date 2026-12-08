@@ -22,6 +22,8 @@
 #  13) disable：还原全部已知补丁；幂等；不要求门禁；--force 语义；busy/退出码
 #  13g) strict/manual：SI 升级后（marker si≠当前版本）当前版本 unknown 文件是 SI 自己的，
 #      auto-close/restore/disable 都不动；手动 restore 对“我们改过的 unknown”才要求 --force+备份
+#  13h) chattr：只对实际被改写的文件置/解不可变位（SDK36 不碰 server；SDK37 两文件）
+#  16) uninstall.sh 决策：check 输出 APPLIED=1 在多行中间也能触发 disable --force；clean 态不动作
 #  14) busy/锁：锁 info(pid/ts/boot) 格式、活动锁 busy、陈旧锁（死 pid/超时/boot 不符）抢占
 #  15) status/未知子命令/用法退出码
 #
@@ -120,6 +122,17 @@ printf '#!/bin/sh\necho "UserInfo{0:Owner:0} running"\necho "UserInfo{999:Clone:
 printf '#!/bin/sh\necho "UserInfo{0:Owner:0} running"\necho "UserInfo{10:Work:11} running"\n' > "$T/binpm/pmforeign"
 chmod 755 "$T/binpm/pmgood" "$T/binpm/pmforeign"
 
+# 假 chattr：只记录调用（R1b B4：SDK35/36 不得给未改写的 server 置不可变位）。
+mkdir -p "$T/binchat" || exit 1
+cat > "$T/binchat/chattr" <<EOF
+#!/bin/sh
+printf '%s %s\n' "\$1" "\$2" >> "$T/chattr.log"
+exit 0
+EOF
+chmod 755 "$T/binchat/chattr"
+chattr_reset() { rm -f "$T/chattr.log"; }
+chattr_calls() { cat "$T/chattr.log" 2>/dev/null; }
+
 # ---- 环境构造 / 运行 ---------------------------------------------------------
 write_props() {   # $1=own siPatchVersion $2=own code $3=SI version $4=SI code（省略=匹配）
   _opv=${1:-vTEST}; _opc=${2:-1}; _spv=${3:-vTEST}; _spc=${4:-1}
@@ -163,6 +176,7 @@ server_sha() { sha_of "$SIBIN/server-v$V.dex"; }
 daemon_sha() { sha_of "$SIBIN/daemon-v$V"; }
 
 run_ma() {
+  PATH="$T/binchat:$PATH" \
   SI_TEST=1 \
   SI_MULTIAPP_DATA="$DATA" \
   SI_MULTIAPP_LOG="$T/multiapp.log" \
@@ -437,6 +451,40 @@ run_capture restore
 [ "$RC" = 0 ] && [ "$(daemon_sha)" = "$DAEMON_ORIG_SHA" ] && [ "$(server_sha)" = "$SERVER_ORIG_SHA" ] \
   && ok "SDK 36 restore 恢复两文件" || bad "SDK 36 restore 失败：$OUT"
 
+# ---------- 6b) chattr：只冻结实际被改写的文件（B4 回归） ----------
+reset_env
+SDK=36
+chattr_reset
+run_capture apply
+[ "$RC" = 0 ] && ok "SDK 36 apply（chattr 用例）" || bad "SDK 36 apply 失败：$OUT"
+_c=$(chattr_calls)
+has "$_c" "+i $SIBIN/daemon-v$V" && ok "SDK 36：只给实际改写的 daemon 置 +i" \
+  || bad "SDK 36 未给 daemon +i：[$_c]"
+has "$_c" "$SIBIN/server-v$V.dex" && bad "SDK 36 对未改写的 server 也 chattr：[$_c]" \
+  || ok "SDK 36：server 文件完全未触碰不可变位"
+run_capture disable
+[ "$RC" = 0 ] && ok "SDK 36 disable（chattr 用例）" || bad "SDK 36 disable 失败：$OUT"
+_c=$(chattr_calls)
+has "$_c" "-i $SIBIN/daemon-v$V" && ok "SDK 36 disable：解除 daemon +i" \
+  || bad "SDK 36 disable 未解除 daemon：[$_c]"
+has "$_c" "$SIBIN/server-v$V.dex" && bad "SDK 36 disable 仍触碰 server 不可变位：[$_c]" \
+  || ok "SDK 36 disable：未触碰 server 不可变位"
+# SDK 37：两个文件都被改写 → apply 都 +i；disable 都 -i
+reset_env
+chattr_reset
+run_capture apply
+[ "$RC" = 0 ] && ok "SDK 37 apply（chattr 用例）" || bad "SDK 37 apply 失败：$OUT"
+_c=$(chattr_calls)
+has "$_c" "+i $SIBIN/server-v$V.dex" && ok "SDK 37：server 置 +i" || bad "SDK 37 server 未 +i：[$_c]"
+has "$_c" "+i $SIBIN/daemon-v$V" && ok "SDK 37：daemon 置 +i" || bad "SDK 37 daemon 未 +i：[$_c]"
+run_capture disable
+[ "$RC" = 0 ] && ok "SDK 37 disable（chattr 用例）" || bad "SDK 37 disable 失败：$OUT"
+_c=$(chattr_calls)
+has "$_c" "-i $SIBIN/server-v$V.dex" && ok "SDK 37 disable：解除 server +i（不留不可变位）" \
+  || bad "SDK 37 disable 未解除 server：[$_c]"
+has "$_c" "-i $SIBIN/daemon-v$V" && ok "SDK 37 disable：解除 daemon +i" \
+  || bad "SDK 37 disable 未解除 daemon：[$_c]"
+
 # ---------- 7) 无 marker + 当前版本补丁残留 → partial；restore 清理 ----------
 reset_env
 set_patched
@@ -699,12 +747,12 @@ run_capture disable
 [ "$RC" = 0 ] && [ "$(server_sha)" = "$SERVER_ORIG_SHA" ] && [ "$(daemon_sha)" = "$DAEMON_ORIG_SHA" ] \
   && ok "门禁失效时 disable 仍能还原" || bad "门禁失效时 disable 失败：$OUT / $ERR"
 [ ! -f "$DATA/multiapp.state" ] && ok "门禁失效时 disable 仍删 marker" || bad "disable marker 仍在"
-# 13d 未知当前文件且无备份：disable 失败但退出码 0、marker 保留
+# 13d 未知当前文件且无备份：disable 失败，退出码 1（让卸载流程能感知）、marker 保留
 reset_env
 write_marker_file
 set_unknown
 run_capture disable
-[ "$RC" = 0 ] && ok "disable 未知文件：退出码 0（不阻断卸载）" || bad "disable 退出码 $RC"
+[ "$RC" = 1 ] && ok "disable 未知文件：退出码 1（失败可被卸载流程感知）" || bad "disable 退出码 $RC"
 assert_action_keys "disable 未知文件" fail
 has "$(kv MULTIAPP_MSG)" '未知版本文件' && ok "disable 失败提示未知版本文件" || bad "disable 失败 MSG 不对：$OUT"
 [ "$(server_sha)" = "$(sha_of "$T/seed")" ] && [ -f "$DATA/multiapp.state" ] \
@@ -834,6 +882,58 @@ run_capture bogus
 [ "$RC" = 2 ] && ok "未知子命令退出码 2" || bad "未知子命令退出码 $RC"
 has_err '用法' && ok "未知子命令 stderr 打用法（含 disable）" || bad "未知子命令无用法：$ERR"
 has "$ERR" 'disable' && ok "用法提示包含 disable 动作" || bad "用法提示缺 disable：$ERR"
+
+# ---------- 16) uninstall.sh 决策：多行 check 输出里 APPLIED=1 也能触发还原 ----------
+# R1b O4 回归：旧实现 case 模式少了前导 *，APPLIED 不在首行时永远不命中。
+mkdir -p "$T/fakemod/scripts" "$T/ulog" || exit 1
+cat > "$T/fakemod/scripts/si-multiapp.sh" <<'EOF'
+#!/bin/sh
+case "$1" in
+  check)
+    if [ -f "$UFLAG" ]; then
+      cat <<'EOC'
+MULTIAPP_STATE=off
+MULTIAPP_APPLIED=0
+MULTIAPP_SERVER=original
+MULTIAPP_DAEMON=original
+EOC
+    else
+      cat <<'EOC'
+MULTIAPP_STATE=on
+MULTIAPP_APPLIED=1
+MULTIAPP_SERVER=patched
+MULTIAPP_DAEMON=patched
+EOC
+    fi
+    ;;
+  disable)
+    printf '%s\n' "$*" >> "$ULOG/disable.log"
+    : > "$UFLAG"
+    ;;
+esac
+exit 0
+EOF
+chmod 755 "$T/fakemod/scripts/si-multiapp.sh"
+ULOG=$T/ulog; UFLAG=$T/ulog/off.flag
+T_UDATA=$T/udata; T_UDATA2=$T/udata2
+mkdir -p "$T_UDATA" "$T_UDATA2"
+rm -f "$UFLAG" "$ULOG/disable.log"
+SI_TEST=1 SI_MOD="$T/fakemod" SI_DATA="$T_UDATA" ULOG="$ULOG" UFLAG="$UFLAG" \
+  sh uninstall.sh >"$T/uni.out" 2>"$T/uni.err"
+has "$(cat "$ULOG/disable.log" 2>/dev/null)" '--force' \
+  && ok "uninstall：多行输出中 APPLIED=1 触发 disable --force（O4 回归）" \
+  || bad "uninstall 未触发 disable：$(cat "$T/uni.out" 2>/dev/null)"
+[ ! -d "$T_UDATA" ] && ok "uninstall 成功还原后清理运行期数据目录" \
+  || bad "uninstall 后数据目录仍在：$(ls -A "$T_UDATA" 2>/dev/null)"
+# clean 态：不调用 disable，也不删数据目录以外的动作
+rm -f "$UFLAG" "$ULOG/disable.log"
+mkdir -p "$T_UDATA2"
+: > "$UFLAG"   # check 直接报 off/original
+SI_TEST=1 SI_MOD="$T/fakemod" SI_DATA="$T_UDATA2" ULOG="$ULOG" UFLAG="$UFLAG" \
+  sh uninstall.sh >"$T/uni2.out" 2>"$T/uni2.err"
+[ ! -s "$ULOG/disable.log" ] && ok "uninstall：clean 态不触发 disable" \
+  || bad "uninstall clean 态仍调用 disable：$(cat "$ULOG/disable.log" 2>/dev/null)"
+[ ! -d "$T_UDATA2" ] && ok "uninstall clean 态仍清理数据目录" || bad "uninstall clean 态数据目录仍在"
 
 echo
 [ "$fail" = 0 ] && { echo "multiapp.test: PASS"; exit 0; }

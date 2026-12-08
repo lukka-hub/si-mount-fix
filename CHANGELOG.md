@@ -9,7 +9,7 @@
 - **为多开/分身应用提供隔离支持**：WebUI 右上角「实验性功能」面板新增开关，默认关闭；不开启时行为与旧版一致。
   - 适用：部分 ROM 的多开/分身应用运行在独立用户下（当前适配分身用户 999），但进程看到的存储根仍是机主空间；SI 默认按 uid 推算用户号，把沙箱挂到 `/storage/emulated/<用户>`，分身进程读不到，隔离不生效。
   - 开启后：让分身用户出现在 SI 应用列表里，并把分身用户的挂载目标用户号映射为 0（挂到 `/storage/emulated/0`），源仍是分身自己的存储；机主用户行为不变。
-  - 做法：只对当前适配的 SI 核心文件做极少量字节修改——server dex 改 1 个字节并同步 dex 头部 checksum/signature；daemon 加一条“仅分身用户映射 0”的条件分支（复用 BIND_NOW 下不可达的 PLT0 入口前 16 字节作为代码洞）。先备份（目录 700 / 文件 600）、`chattr +i`、重启 SI 生效；关闭时还原原文件并重启 SI。
+  - 做法：只对当前适配的 SI 核心文件做极少量字节修改——server dex 改 1 个字节并同步 dex 头部 checksum/signature；daemon 加一条“仅分身用户映射 0”的条件分支（复用 BIND_NOW 下不可达的 PLT0 入口前 16 字节作为代码洞）。先备份（目录 700 / 文件 600）、对实际改写的文件置 `chattr +i`、重启 SI 生效；关闭时还原原文件并重启 SI。
   - 版本门禁（严格）：Android 15/16/17；增强模块 v29.0.1（versionCode 89）；只认已适配的 SI 版本 355，且服务端/守护文件大小与 sha256 精确匹配；用户门禁优先用 `pm list users`（较新系统的 `userlist.xml` 为二进制格式，不能当文本解析；文本 XML 与 `cmd user list` 兜底），除机主与分身用户外有其它用户即拒绝。读不到用户列表时 fail-open，但 `MULTIAPP_USERS=unknown` 可观测。任一不符即拒绝开启、不修改任何文件；SI 升级/文件未知时 `MULTIAPP_STATE=unsupported`，开机自动关闭并尽量反向还原旧版本补丁文件。
   - 实验性边界：仅覆盖已适配的 SI 版本（355）与分身场景，SI/系统/增强模块升级后需模块跟进；不改 SI 配置、不改 `main.dex`、不联网。开启/关闭会重启 SI，隔离短暂中断。
 - **子命令与输出**：`check` / `status` / `apply` / `restore [--force]` / `disable [--force]` / `ensure [--boot]`；`check` 输出 10 个 `KEY=VALUE`（含新增 `MULTIAPP_USERS`，如 `0,999`）；`apply`/`restore`/`disable` 结束后先输出 `MULTIAPP_RESULT=ok|fail|busy`，再输出完整状态键（失败路径同样完整）。`MULTIAPP_STATE` 只有 off/on/partial/unsupported，`unknown` 仅为面板在脚本缺失/旧模块时的降级显示。

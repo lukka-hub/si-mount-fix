@@ -135,7 +135,9 @@
 - **未知版本（`restore --force`）**：当前文件大小/哈希不是已知原版或补丁版时，普通 `restore`
   拒绝；只有 `restore --force` 才用备份整份覆盖（备份必须与已知原版哈希一致）。`disable --force`
   用于卸载场景，同样可以走备份恢复未知文件。
-- **不可变位**：打补丁后对两个文件 `chattr +i`，避免 SI 启动流程重写；还原前先 `chattr -i`。
+- **不可变位**：只对**实际被改写的文件**置 `chattr +i`（SDK 37 为服务端与守护两个文件；
+  SDK 35/36 只冻结守护，服务端保持原样、不置不可变位），避免 SI 启动流程重写；还原前先
+  `chattr -i`，关闭/卸载成功后不会给 SI 原始文件留下不可变位。
   `chattr` 不可用时补丁仍会写入（best-effort），但可能被 SI 启动流程覆盖，开机 `ensure` 会重新对齐。
 - **SI 重启**：先结束 `storage_isolation_daemon` / `storage_isolation`，再从
   `zygisk-storage-isolation` 模块目录用 `ZYGISK_ENABLED=true ./starter` 拉起并等待守护就绪，
@@ -151,7 +153,7 @@
 | 列表层 | server dex 1 字节补丁并重启 SI 后，SI 应用列表同时出现机主与分身用户两条同包条目，配置中两行均为 enabled |
 | 隔离层 | daemon 补丁后，分身实例 `/storage/emulated/0` 的 mountinfo root 指向分身自己的沙箱（`/999/Android/data/<包>/sdcard`），不再是机主真实存储；SI native 日志出现 `/mnt/user/999/emulated/999/Android/data/<包>/sdcard -> /storage/emulated/0` |
 | 写入落点 | 分身实例可在自己沙箱内创建/写入文件并读回；机主实例的挂载与写入落点无变化（隔离无回归） |
-| 持久 | `chattr +i` 后重启 SI，补丁保持；SI 启动流程尝试重写 server dex 被拒绝（日志软错误），SI 正常运行 |
+| 持久 | 对实际改写文件 `chattr +i` 后重启 SI，补丁保持；SI 启动流程尝试重写 server dex 被拒绝（日志软错误），SI 正常运行 |
 
 脚本层面另有字节级约束：每次打补丁/还原后都回读 sha256，必须精确命中补丁版/原版哈希才继续，
 不匹配会立即回滚或报错；门禁不满足时 `apply` 直接拒绝、不写文件。宿主机单测

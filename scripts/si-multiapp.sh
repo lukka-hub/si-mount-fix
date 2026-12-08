@@ -532,6 +532,11 @@ start_si() {
     return 1
   fi
   # 校验新 daemon 加载的是当前磁盘文件（避免旧进程/双实例误判成功）
+  # SI 版本未知时无法定位磁盘文件，只确认进程已起来（关闭/还原路径不依赖版本号）。
+  if [ -z "$SIVER" ]; then
+    log_line 'start: SI version unknown, skip exe sha check'
+    return 0
+  fi
   _fsha=$(hash_file "$(daemon_path "$SIVER")") || return 1
   for _p in $(pidof storage_isolation_daemon 2>/dev/null); do
     _h=$(hash_file "/proc/$_p/exe" 2>/dev/null) || continue
@@ -580,16 +585,21 @@ clean_all_patches() {   # $1=force(0/1) $2=strict_current(0/1)：当前版本文
   _strict=${2:-0}
   # 1) 扫 $SI_BIN 下任意版本文件名的已知补丁，反向写回原字节
   _list=$(scan_patched_residues 2>/dev/null) || _list=''
-  printf '%s\n' "$_list" | while IFS=' ' read -r _p _kind _v; do
+  _clean_bad=0
+  while IFS=' ' read -r _p _kind _v; do
     [ -n "$_p" ] || continue
     chattr_cmd -i "$_p" 2>/dev/null
     case "$_kind" in
-      server) restore_server_bytes "$_p" >/dev/null 2>&1 ;;
-      daemon) restore_daemon_bytes "$_p" >/dev/null 2>&1 ;;
+      server) restore_server_bytes "$_p" >/dev/null 2>&1 || _clean_bad=1 ;;
+      daemon) restore_daemon_bytes "$_p" >/dev/null 2>&1 || _clean_bad=1 ;;
     esac
-  done
+  done <<EOF
+$_list
+EOF
   _rest=$(scan_patched_residues 2>/dev/null) || _rest=''
   [ -z "$_rest" ] || return 1
+  # 反向写回失败时文件可能变成未知内容、不再被 scan 识别，必须显式按返回值判定
+  [ "$_clean_bad" = 0 ] || return 1
   # 2) 当前版本文件若是未知版本，只有 strict（marker 记录的就是当前版本）时才处理：
   #    有 --force 且备份有效则整份恢复，否则报错。SI 已升级时当前版本文件是 SI 自己的，不能动。
   if [ -n "$SIVER" ] && [ "$_strict" = 1 ]; then
@@ -654,7 +664,10 @@ do_disable() {   # $1=force(0/1) $2=manual(0/1)：用户手动还原/卸载=1，
     return 1
   fi
   remove_marker
-  start_si >/dev/null 2>&1 || log_line 'disable: start SI failed'
+  if ! start_si >/dev/null 2>&1; then
+    log_line 'disable: start SI failed'
+    DISABLE_START_FAILED=1
+  fi
   return 0
 }
 
@@ -690,6 +703,11 @@ do_apply() {
   fi
   if [ "$STATE" = on ] && [ "$RT" != current ]; then
     log_line "apply: files patched but runtime $RT, restarting SI"
+    if ! stop_si; then
+      log_line 'apply: stop SI before restart failed'
+      print_action_result fail '停止 SI 失败，请重启手机后再试'
+      return 1
+    fi
     start_si || true
     sleep 2
     collect_state
@@ -734,7 +752,11 @@ do_apply() {
     return 1
   fi
   _bad=0
-  chattr_cmd -i "$_sp" 2>/dev/null
+  # 只对真正会被改写的文件解除/重设不可变位：SDK 35/36 不写 server 补丁，
+  # 若也给 server 置 +i，关闭/卸载后会把用户 SI 的原始文件留在不可变状态。
+  if [ "$_need_server" = 1 ]; then
+    chattr_cmd -i "$_sp" 2>/dev/null
+  fi
   chattr_cmd -i "$_dp" 2>/dev/null
   if [ "$_need_server" = 1 ] && [ "$_ss" = original ]; then
     apply_server_bytes "$_sp" || _bad=1
@@ -763,7 +785,9 @@ do_apply() {
     return 1
   fi
 
-  chattr_cmd +i "$_sp" 2>/dev/null
+  if [ "$_need_server" = 1 ]; then
+    chattr_cmd +i "$_sp" 2>/dev/null
+  fi
   chattr_cmd +i "$_dp" 2>/dev/null
   if ! write_marker "$SDK" "$SIVER"; then
     log_line 'apply: write marker failed after patch'
@@ -894,10 +918,16 @@ case "$CMD" in
     trap 'cleanup; exit 130' HUP INT TERM
     trap cleanup EXIT
     collect_gates
+    DISABLE_START_FAILED=0
     if do_disable "$_df" 1; then
+      if [ "${DISABLE_START_FAILED:-0}" = 1 ]; then
+        print_action_result fail '已还原原版，但 SI 重启失败，请重启手机'
+        exit 1
+      fi
       print_action_result ok
     else
       print_action_result fail '存在未知版本文件，需人工处理（见 multiapp-backup）'
+      exit 1
     fi
     exit 0
     ;;
