@@ -4,11 +4,11 @@
 
 ## 这次改了什么（灰测要盯什么）
 
-1. **issue #1：隔离应用读“指定文件夹”空白**（三星 A15 / One UI 7 反馈）：
+1. **部分 ROM 上隔离应用读“指定文件夹”空白**：
    - 兼容层 dex 修正 provider guard 的路径归一化/大小写（SD/UUID 外置卷、`/sdcard`、`/mnt/media_rw`、`/mnt/user/...`）、`_data` 预检先归一再判定（未知交 fd 复核，不再 open 前误拒）、query 允许集补齐并处理 `relative_path=NULL`、owner 行放行、缩略图缓存豁免。
    灰测点：**隔离应用能读取授权目录里的图片/视频，列表不为 0 行；未授权目录仍被拒**。
-2. **issue #1：读取发热**：guard 只在可调试级别才拼日志串、`config==null` 提前返回，减少每 open 的 readlink/日志开销。
-3. **issue #1：开机后要手动“重新守护”**：
+2. **部分 ROM 上读取媒体时发热**：guard 只在可调试级别才拼日志串、`config==null` 提前返回，减少每 open 的 readlink/日志开销。
+3. **部分 ROM 上开机后要手动“重新守护”**：
    - service.sh 等待 eventd 最多 20 秒（旧版 6 秒会误报 `launch_failed`），只有 supervisor 与 eventd 都不在时才写启动失败，并安排一次约 25 秒的自动重试；
    - `.daemon.lock` 判活加 cmdline + boot_id 校验（解决 PID 复用/陈旧锁）；
    - supervisor 3 秒检测、5 秒重启，连续短命退出按 5/10/20/30 秒退避；

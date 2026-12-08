@@ -295,7 +295,7 @@ echo
 dumpsys package "$SIAPP" 2>/dev/null | grep -E "versionName|versionCode|firstInstallTime|lastUpdateTime" | head -8
 '
 
-runs "A15 QPR / provider 模块" '
+runs "QPR / provider 模块" '
 echo "-- build props"
 for k in ro.build.version.software ro.build.version.extension ro.vendor.build.security_patch ro.system_ext.build.version.sdk ro.build.version.preview_sdk ro.build.id; do
     echo "$k=$(getprop "$k" 2>/dev/null)"
@@ -316,7 +316,7 @@ pm path "$APP_PKG" 2>/dev/null
 echo
 dumpsys package "$APP_PKG" 2>/dev/null | grep -E "versionName=|versionCode=|userId=|uid=|targetSdk=|minSdk=" | head -12
 echo "app_uid=${APP_UID:-?}"
-echo "-- 权限/AppOps（A15 读取空白需排除权限因素）"
+echo "-- 权限/AppOps（读取空白需排除权限因素）"
 dumpsys package "$APP_PKG" 2>/dev/null | grep -E "READ_MEDIA|MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|ACCESS_MEDIA_LOCATION" | head -30
 cmd appops get "$APP_PKG" 2>/dev/null | grep -E "READ_MEDIA|MANAGE_EXTERNAL|READ_EXTERNAL|LEGACY" | head -20
 echo "-- URI permissions"

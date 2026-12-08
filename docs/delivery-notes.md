@@ -4,7 +4,7 @@
 
 - 模块：v2.2.3 / versionCode 2230
 - 兼容层：`main.dex` 101,308 B / `791d8433…`（v2.2.2 为 100,172 B / `55703d62…`，可原地升级）
-- 模块包：`si-mount-fix-v2.2.3.zip`，191,921 B / `32b8b9a0a56b48bd963ffd2d4992e55c3c638acd0c14f1641e5999170a4129d4`（构建可复现）
+- 模块包：`si-mount-fix-v2.2.3.zip`，191,930 B / `d0dfa09a210980ff9986ee681c5d7471f4f50c733d4c7a9f8605575f78c3076b`（构建可复现）
 - 交付目录：工作区 `dist/v2.2.3/`；手机 `/sdcard/Download/DSH-Go/si-mount-fix-v2.2.3/`
 
 ## 内容清单
@@ -24,4 +24,4 @@
 2. 打开模块 WebUI →「兼容性检测」→ 应用/升级到通用 dex，按提示重启。
 3. 用 `DCIMGrid-fullprobe.apk` 在 SI 隔离 + 仅授权 DCIM 的配置下验证：`open=60/60`、`thumb=12/12`、列表非空。
 4. 可选：`gray-test.sh` 基础 / `--full`，把报告回传。
-5. 已知限制见 `docs/main-dex-capabilities.md`；无真三星 A15 真机、无真实 SD 卡，相关结论来自静态/模拟验证。
+5. 已知限制见 `docs/main-dex-capabilities.md`；无其他品牌真机、无真实 SD 卡，相关结论来自静态/模拟验证。

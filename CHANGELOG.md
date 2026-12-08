@@ -6,7 +6,7 @@
 
 ### 修复
 
-- **issue #1：隔离应用读取“指定文件夹”空白**
+- **部分 ROM 上隔离应用读取“指定文件夹”空白**
   - SD 卡/UUID 外置卷：`r.f()` 归一化 `/sdcard`、`/mnt/media_rw/<卷>`、`/mnt/runtime/...`、`/mnt/user/<user>/<卷>`；`r.d()` 对外置卷 fd 放行，交由 SI namespace 管辖，不再一律拒绝。
   - `_data` 预检先归一化（`/data/media/0`、`/storage/self/primary`、`/sdcard`、`/mnt/user/...`）；无法判定返回“未知”，不再 open 前误拒。
   - 预检补本包 `Android/media` 例外（复用 `r.g()`）。
@@ -18,16 +18,16 @@
     外置卷 fd 只在预检未知或 owner 命中时放行，避免 r.c=1 与 fd 外置不一致时放宽。
   - `q0.d`/`q0.e`：`guard=0` 不再注入 query/delete 过滤；`guard=log` 只记录不真实过滤。
   - fd/_data 路径含 `/../` 的兜底拒绝（防路径穿越）。
-- **issue #1：读取时发热**
+- **部分 ROM 上读取媒体时发热**
   - `r.d()` 的 `Log.v` 前加 `Log.isLoggable`；`config==null` 提前返回，降低每次 open 的 readlink/拼串/日志开销。
-- **issue #1：开机后需手动“重新守护”**
+- **部分 ROM 上开机后需手动“重新守护”**
   - service.sh：等待 eventd 20 秒（旧 6 秒会误报 `launch_failed`）；改为检查 supervisor 存活；supervisor/eventd 的 stderr 写入 daemon.log；`launch_failed` 只在 supervisor 与 eventd 都不在时写，并安排一次约 25 秒的后台自动重试。
   - 陈旧锁：pid 存活但 cmdline/boot_id 不匹配时按陈旧锁处理，不再“假成功”。
   - supervisor：3 秒检测粒度、eventd 退出后 5 秒重启；连续短命退出按 5/10/20/30 秒退避。
   - `fix-si-mounts.sh`：`dev_of_path` 返回未知时 bind 前 fail-closed；rollback 失败写 failed 并进入 180 秒退避，避免重复 bind/umount。
   - `si-mount-eventd.sh`：`boot_wait` 期间检测 `sys.boot_completed` 与存储可读后立即修复；启动时把 ns/SELinux/FUSE/boot 诊断写入 daemon.log。
 - **工具/文档**
-  - `tools/si-diag.sh` 纳入版本控制；诊断脚本补三星 MediaProvider 包名 `com.samsung.android.providers.media`。
+  - `tools/si-diag.sh` 纳入版本控制；诊断脚本补定制 ROM 的 MediaProvider 包名 `com.samsung.android.providers.media` 等。
   - `docs/main-dex-capabilities.md` 同步真实行为（外置卷、owner/pending、缩略图、guard 开关边界）。
 
 ### 兼容层
